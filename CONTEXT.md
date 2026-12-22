@@ -18,6 +18,10 @@ Static recompiler and run-time for Nintendo Switch (Horizon OS, AArch64) games. 
 - **RomFS image**: the RomFS binary format synthesised at run time from the player's romfs folder and served as `IStorage`; the SDK parses it itself.
 - **Host back end**: `HostBackend` (audio sinks, controller input): SDL2 or the null one.
 
+- **Origin**: why analysis believes an address is a function entry (entry, dynsym, bl-target, pointer-table, code-address, tail-call, prologue-scan, gap-scan).
+- **Jump table**: a `br` whose target is computed from a table in rodata; recovered by abstract interpretation, emitted as a C++ `switch` over absolute targets.
+- **Differential test**: random encodings translated by `nx-gen --test-words`, run on random states and compared with Unicorn (`tools/difftest.py`).
+
 ## Rules
 
 - Nothing derived from a game is committed: no NSO, no romfs, no generated code, no shader, no screenshot. Hashes (build ids) of supported releases may appear in `config/`.
