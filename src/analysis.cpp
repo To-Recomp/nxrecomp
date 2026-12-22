@@ -371,6 +371,30 @@ struct Analyzer {
     std::unordered_map<uint64_t, std::unordered_set<uint64_t>> callers;
     std::unordered_set<uint64_t> queued;           // entries currently in the worklist
 
+    // Coverage is only ever added while functions are rescanned; rebuild it from the final function bodies
+    // (a rescan that stops at a newly known noreturn call uncovers the words after it).
+    void rebuild_cover() {
+        for (size_t i = 0; i < covered.size(); ++i) { std::fill(covered[i].begin(), covered[i].end(), 0); std::fill(owner[i].begin(), owner[i].end(), 0); }
+        for (auto& f : p.fns) for (uint64_t pc : f.pcs) mark(pc, f.entry);
+    }
+
+    // PLT stub `adrp x16,P; ldr x17,[x16,#o]; add x16,x16,#o; br x17` whose GOT slot is bound to a noreturn symbol.
+    bool plt_noreturn(uint64_t t) {
+        uint32_t w[4]; Insn i[4];
+        for (int k = 0; k < 4; ++k) { if (!p.fetch(t + 4 * k, w[k])) return false; i[k] = a64::decode(w[k], t + 4 * k); }
+        if (i[0].op != Op::Adr || i[0].rd != 16 || i[1].op != Op::LdStImm || !i[1].load || i[1].rn != 16 || i[1].rd != 17 || i[3].op != Op::BR || i[3].rn != 17) return false;
+        auto it = p.got_names.find(uint64_t(i[0].imm) + uint64_t(i[1].imm));
+        if (it == p.got_names.end()) return false;
+        const std::string& n = it->second;
+        static const char* exact[] = {"abort", "exit", "_exit", "_Exit", "quick_exit", "longjmp", "_longjmp", "siglongjmp", "__stack_chk_fail", "__cxa_throw",
+            "__cxa_rethrow", "__cxa_bad_cast", "__cxa_bad_typeid", "__cxa_pure_virtual", "__cxa_call_unexpected", "__cxa_deleted_virtual", "_ZSt9terminatev",
+            "_ZSt10unexpectedv", "__assert_fail", "__assert", "_ZSt17__throw_bad_allocv", "_ZSt25__throw_bad_function_callv", "__cxa_end_cleanup", "_Unwind_Resume"};
+        for (const char* e : exact) if (n == e) return true;
+        if (n.rfind("_ZN2nn4diag6detail", 0) == 0 && (n.find("Abort") != std::string::npos || n.find("UnexpectedDefault") != std::string::npos)) return true;
+        return n.rfind("_ZSt19__throw_", 0) == 0 || n.rfind("_ZSt20__throw_", 0) == 0 || n.rfind("_ZSt21__throw_", 0) == 0 || n.rfind("_ZSt24__throw_", 0) == 0 ||
+               n.rfind("_ZSt16__throw_", 0) == 0 || n.rfind("_ZSt17__throw_", 0) == 0 || n.rfind("_ZSt18__throw_", 0) == 0;
+    }
+
     void run_worklist() {
         while (!worklist.empty()) {
             uint64_t e = worklist.back(); worklist.pop_back(); queued.erase(e);
@@ -386,9 +410,10 @@ struct Analyzer {
             }
             bool was_nr = !first && p.fns[it->second].noreturn;
             std::vector<uint64_t> targets = r.calls; targets.insert(targets.end(), r.tails.begin(), r.tails.end());
-            bool now_nr = !r.exits && !r.pcs.empty();
+            bool now_nr = (!r.exits && !r.pcs.empty()) || plt_noreturn(e);
             // tail callee that never returns contributes no exit: handled by the optimistic fixpoint below
             commit(e, r, first);
+            if (now_nr) p.fns[fn_index[e]].noreturn = true;
             for (uint64_t t : targets) callers[t].insert(e);
             if (now_nr && !was_nr) {
                 noreturn.insert(e);
@@ -453,6 +478,7 @@ void discover(Program& p) {
         }
         a.run_worklist();
         resplit();
+        a.rebuild_cover();
         // prologue scan of uncovered text
         for (size_t mi = 0; mi < p.mods.size(); ++mi) {
             auto& m = p.mods[mi];
@@ -483,6 +509,7 @@ void discover(Program& p) {
                 a.run_worklist();
             }
         }
+        a.rebuild_cover();
         // gap scan: the first decodable instruction of every uncovered run (code only reachable through pointers
         // computed at run time, e.g. lazy-binding stubs). Rejected if the trial scan hits an undecodable word.
         for (size_t mi = 0; mi < p.mods.size(); ++mi) {
@@ -592,6 +619,7 @@ bool analyze(const std::string& dir, const std::vector<std::string>& names, Prog
                 } else continue;
                 std::memcpy(&m.image[off], &val, 8);
                 ++m.n_relocs;
+                if (type != 1027 && symi < dyn[i].syms.size() && !dyn[i].syms[symi].name.empty()) out.got_names[m.base + off] = dyn[i].syms[symi].name;
             }
         };
         apply(dyn[i].rela, dyn[i].relasz);

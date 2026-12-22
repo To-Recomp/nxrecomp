@@ -4,6 +4,7 @@
 //   nx-gen --decode <raw.bin> <base-hex>              (print the decoder class of every word)
 #include "analysis.hpp"
 #include "codegen.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
@@ -100,6 +101,11 @@ int main(int argc, char** argv) {
     size_t nr = 0; for (auto& f : prog.fns) nr += f.noreturn;
     std::printf("  noreturn functions %zu\n", nr);
 
+    if (const char* q = std::getenv("NX_GOT")) { auto it = prog.got_names.find(std::strtoull(q, nullptr, 16)); std::printf("  got %s -> %s\n", q, it == prog.got_names.end() ? "(none)" : it->second.c_str()); }
+    if (const char* q = std::getenv("NX_WHO")) {       // NX_WHO=<hex address>: which functions contain it
+        uint64_t a = std::strtoull(q, nullptr, 16);
+        for (auto& f : prog.fns) if (std::binary_search(f.pcs.begin(), f.pcs.end(), a)) std::printf("  %llx is in f_%llx (origin %s, noreturn %d, %zu insns)\n", (unsigned long long)a, (unsigned long long)f.entry, nxa::origin_name(f.origin), f.noreturn, f.pcs.size());
+    }
     if (std::getenv("NX_DEBUG")) {
         std::map<uint64_t, int> cnt;
         for (auto& f : prog.fns) for (uint64_t pc : f.pcs) ++cnt[pc];

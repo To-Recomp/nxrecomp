@@ -118,7 +118,7 @@ void Gen::emit(const Insn& i) {
         fallthrough(next);
         return;
     case Op::BLR: {
-        line(F("{ uint64_t t = c.x[%u]; c.x[30] = %s; nxrt_dispatch(c, t); }", i.rn, H(next).c_str()));
+        line(F("{ uint64_t t = %s; c.x[30] = %s; nxrt_dispatch(c, t); }", X(i.rn, true).c_str(), H(next).c_str()));
         fallthrough(next);
         return;
     }
@@ -133,16 +133,16 @@ void Gen::emit(const Insn& i) {
             }
             s += F(" default: nxrt_dispatch(c, c.x[%u]); return; }", i.rn);
             line(s);
-        } else if (i.rn == 30) {
+        } else if (i.rn == 30 && !single) {
             line("return;");
         } else {
-            line(F("nxrt_dispatch(c, c.x[%u]); return;", i.rn));
+            line(F("nxrt_dispatch(c, %s); return;", X(i.rn, true).c_str()));
         }
         return;
     }
     case Op::RET:
-        if (i.rn == 30) line("return;");
-        else line(F("nxrt_dispatch(c, c.x[%u]); return;", i.rn));
+        if (i.rn == 30 && !single) line("return;");
+        else line(F("nxrt_dispatch(c, %s); return;", X(i.rn, true).c_str()));
         return;
     case Op::BCond:
         if (i.cond >= 14) { line(jump(uint64_t(i.imm))); return; }

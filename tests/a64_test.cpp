@@ -93,6 +93,18 @@ static void test_ops() {
     CHECK(ops::bfm_op<uint64_t>(0, 0x123456, 4, 0xfffull, 0xffull, 11, 2) == 0x45);
     // sbfx: sign extension from bit 11 of 0xf00 >> 4 : field = 0xf0 (8 bits) sign bit set -> 0xffff...f0
     CHECK(ops::bfm_op<uint64_t>(0, 0xf00, 4, 0xfffull, 0xffull, 11, 0) == 0xfffffffffffffff0ull);
+    // LSE ldsmin on a byte: min(0x4b, 0x90 as -112) = 0x90; ldsmax gives 0x4b; umin 0x4b; old value returned
+    {
+        uint8_t mem[16] = {0x4b};
+        Ctx m{}; m.mem = mem;
+        CHECK(ops::atomic_rmw<uint8_t>(m, 0, 5, 0x90) == 0x4b && mem[0] == 0x90);
+        mem[0] = 0x4b;
+        CHECK(ops::atomic_rmw<uint8_t>(m, 0, 4, 0x90) == 0x4b && mem[0] == 0x4b);
+        CHECK(ops::atomic_rmw<uint8_t>(m, 0, 7, 0x90) == 0x4b && mem[0] == 0x4b);
+        CHECK(ops::atomic_rmw<uint8_t>(m, 0, 6, 0x90) == 0x4b && mem[0] == 0x90);
+        CHECK(ops::atomic_rmw<uint8_t>(m, 0, 1, 0x0f) == 0x90 && mem[0] == 0x90);   // ldclr: mem & ~0x0f
+        CHECK(ops::atomic_rmw<uint8_t>(m, 0, 8, 0x11) == 0x90 && mem[0] == 0x11);   // swp
+    }
     // fp: 1.0f + 2.0f = 3.0f; 0*inf = default NaN
     Ctx f{};
     CHECK(ops::fp_add<float>(f, 1.0f, 2.0f) == 3.0f);

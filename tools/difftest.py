@@ -83,6 +83,7 @@ fam('ldst_uimm',   'xx 111 x 01 xxxxxxxxxxxxxxxxxxxxxxxx', 'mem')
 fam('ldst_imm9',   'xx 111 x 00 xx 0 xxxxxxxxx xx xxxxx xxxxx', 'mem')
 fam('ldst_reg',    'xx 111 x 00 xx 1 xxxxx xxx x 10 xxxxx xxxxx', 'mem')
 fam('lse_atomic',  'xx 111 0 00 xx 1 xxxxx x xxx 00 xxxxx xxxxx', 'mem')
+fam('lse_cas',     'xx 001000 1 x 1 xxxxx x 11111 xxxxx xxxxx', 'mem')
 fam('ldst_pair',   'xx 101 x 0 xx xxxxxxxxxxxxxxxxxxxxxxx', 'mem')
 fam('ldst_lit',    'xx 011 x 00 xxxxxxxxxxxxxxxxxxx xxxxx', 'mem', fix_literal)
 fam('ldst_excl',   'xx 001000 xxxxxxxxxxxxxxxxxxxxxxxx', 'mem')
@@ -165,6 +166,8 @@ def rand_lane64(rng, fp):
 
 def unpredictable(name, w):
     rn, rt, rt2, rs = (w >> 5) & 31, w & 31, (w >> 10) & 31, (w >> 16) & 31
+    if name == 'lse_atomic' and ((w >> 12) & 7) in (4, 5) and not (w >> 15) & 1 and (w >> 30) < 3:
+        return True     # Unicorn's QEMU zero-extends the byte/half operand of LDSMAX/LDSMIN (wrong); covered by tests/a64_test.cpp
     if name == 'ldst_imm9':
         return (w >> 10) & 1 and rn != 31 and rn == rt         # writeback base == transfer register
     if name == 'ldst_pair':
@@ -201,7 +204,7 @@ def make_state(rng, kind, word):
     if rng.random() < 0.3:   # smoother memory (FP-ish patterns)
         for off in range(0, WSIZE, 8):
             mem[off:off + 8] = struct.pack('<Q', rand_lane64(rng, kind == 'fp'))
-    mem[PC - WIN:PC - WIN + 4] = struct.pack('<I', word)
+    mem[PC - WIN:PC - WIN + 8] = struct.pack('<II', word, 0xD4200000)   # brk after it: ends the translation block
     return dict(x=x, sp=sp, v=v, nzcv=nzcv, fpcr=fpcr, fpsr=0, mem=bytes(mem))
 
 def pack_state(s):

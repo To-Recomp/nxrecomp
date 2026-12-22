@@ -47,6 +47,7 @@ struct Stats {
 struct Program {
     std::vector<Module> mods;
     std::vector<Export> exports;
+    std::map<uint64_t, std::string> got_names;   // GOT slot address -> symbol name (from the dynamic relocations)
     std::vector<Function> fns;                 // sorted by entry
     std::map<uint64_t, size_t> by_entry;
     uint64_t entry = 0;                        // process entry (first instruction of the first module)
