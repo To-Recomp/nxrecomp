@@ -34,10 +34,12 @@ public:
         cmd(6, "GetPerformanceMode", &ICommonStateGetter::GetPerformanceMode);
         cmd(8, "GetBootMode", &ICommonStateGetter::GetBootMode);
         cmd(9, "GetCurrentFocusState", &ICommonStateGetter::GetFocus);
+        cmd(900, "SetRequestExitToLibraryAppletAtExecuteNextProgramEnabled", &ICommonStateGetter::Nop);
         cmd(60, "GetDefaultDisplayResolution", &ICommonStateGetter::GetResolution);
         cmd(61, "GetDefaultDisplayResolutionChangeEvent", &ICommonStateGetter::GetResolutionEvent);
     }
     AppletState& st;
+    Result Nop(IpcCall&) { return 0; }
     Result GetEventHandle(IpcCall& c) { c.out_copy_handle(proc.add_handle(st.message_event)); return 0; }
     Result ReceiveMessage(IpcCall& c) {
         std::lock_guard<std::mutex> lk(st.mtx);
@@ -112,6 +114,21 @@ public:
     explicit IDisplayController(Process& p) : Interface(p, "nn::am::service::IDisplayController") {}
 };
 
+class IDebugFunctions : public Interface {   // debug-only commands: none are implemented, first use aborts naming it
+public:
+    explicit IDebugFunctions(Process& p) : Interface(p, "nn::am::service::IDebugFunctions") {}
+};
+
+class ILibraryAppletCreator : public Interface {
+public:
+    explicit ILibraryAppletCreator(Process& p) : Interface(p, "nn::am::service::ILibraryAppletCreator") {
+        cmd(1, "TerminateAllLibraryApplets", &ILibraryAppletCreator::Nop);
+        cmd(2, "AreAnyLibraryAppletsLeft", &ILibraryAppletCreator::AnyLeft);
+    }
+    Result Nop(IpcCall&) { return 0; }
+    Result AnyLeft(IpcCall& c) { c.push<uint8_t>(0); return 0; }
+};
+
 class IApplicationFunctions : public Interface {
 public:
     explicit IApplicationFunctions(Process& p) : Interface(p, "nn::am::service::IApplicationFunctions") {
@@ -149,6 +166,8 @@ public:
         cmd(2, "GetWindowController", &IApplicationProxy::A<IWindowController>);
         cmd(3, "GetAudioController", &IApplicationProxy::A<IAudioController>);
         cmd(4, "GetDisplayController", &IApplicationProxy::A<IDisplayController>);
+        cmd(11, "GetLibraryAppletCreator", &IApplicationProxy::A<ILibraryAppletCreator>);
+        cmd(1000, "GetDebugFunctions", &IApplicationProxy::A<IDebugFunctions>);
         cmd(20, "GetApplicationFunctions", &IApplicationProxy::A<IApplicationFunctions>);
     }
     template <class T> Result A(IpcCall& c) { c.out_object(std::make_shared<T>(proc)); return 0; }
