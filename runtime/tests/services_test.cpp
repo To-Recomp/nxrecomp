@@ -275,10 +275,14 @@ void test_hid() {
     for (int i = 0; i < 500 && !moved; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); moved = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + lifo + 16)) != t0; }
     CHECK(moved);
     CHECK_EQ(sv(c, 0x14, sh.copied[0], at, 0x40000), 0ull);
-    // unplugged pad: style set cleared
-    s.be->pad.connected = false;
+    // no host pad: the virtual controller stays connected (a console always has one) with no buttons held
+    s.be->pad = PadState{};
     ok = false;
-    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); shm->read(npad, &style_set, 4); ok = style_set == 0; }
+    for (int i = 0; i < 500 && !ok; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        uint64_t t3 = rd64(lifo + 16), e3 = entries + t3 * 0x30;
+        shm->read(npad, &style_set, 4); ok = style_set == 1 && rd64(e3 + 16) == 0;
+    }
     CHECK(ok);
 }
 

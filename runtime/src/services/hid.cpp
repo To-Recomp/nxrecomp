@@ -38,6 +38,9 @@ struct HidState {
     // Pad state at this moment: the host back end plus the scripted presses/sticks of the configuration.
     PadState sample() {
         PadState pad = input ? input->poll() : PadState{};
+        // A console always has a controller (the attached Joy-Cons): without one the game pauses with a "controller
+        // disconnected" box, so the pad is reported connected even when the host has none (buttons then read as released).
+        pad.connected = true;
         double t = double(proc.ns_since_start()) / 1e9;
         for (const auto& s : proc.cfg.scripted_input) {
             if (t < s.at || t >= s.at + s.hold) continue;

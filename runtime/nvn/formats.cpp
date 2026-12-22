@@ -99,7 +99,7 @@ uint64_t align_to(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
 
 // Gobs per block for a level of `hb` block rows.
 uint32_t block_height(uint32_t hb) {
-    uint32_t hh = hb + (hb >> 1), bh = 16;
+    uint32_t hh = hb, bh = 16;                       // measured against the game's own pool placement: the block height follows the rows of the level, not 1.5x
     while (bh > 1 && hh <= (bh >> 1) * 8) bh >>= 1;
     return bh;
 }
