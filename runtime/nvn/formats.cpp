@@ -166,6 +166,11 @@ TexLayout compute_layout(const TexDesc& d) {
 
 void swizzle_level(const LevelLayout& l, uint32_t bpb, uint32_t wb, uint32_t hb, uint32_t depth, const uint8_t* lin, uint8_t* tiled) {
     uint32_t bh = l.gob_h, rowb = wb * bpb;
+    if (bh == 0) {                                       // pitch-linear level
+        for (uint32_t z = 0; z < depth; z++) for (uint32_t y = 0; y < hb; y++)
+            std::memcpy(tiled + (uint64_t(z) * hb + y) * l.row_pitch, lin + (uint64_t(z) * hb + y) * rowb, rowb);
+        return;
+    }
     uint64_t blocks_y = ceil_div(hb, 8 * bh);
     uint64_t slice = uint64_t(l.row_pitch / 64) * blocks_y * 512 * bh;
     for (uint32_t z = 0; z < depth; z++)
@@ -177,6 +182,11 @@ void swizzle_level(const LevelLayout& l, uint32_t bpb, uint32_t wb, uint32_t hb,
 }
 void deswizzle_level(const LevelLayout& l, uint32_t bpb, uint32_t wb, uint32_t hb, uint32_t depth, const uint8_t* tiled, uint8_t* lin) {
     uint32_t bh = l.gob_h, rowb = wb * bpb;
+    if (bh == 0) {                                       // pitch-linear level
+        for (uint32_t z = 0; z < depth; z++) for (uint32_t y = 0; y < hb; y++)
+            std::memcpy(lin + (uint64_t(z) * hb + y) * rowb, tiled + (uint64_t(z) * hb + y) * l.row_pitch, rowb);
+        return;
+    }
     uint64_t blocks_y = ceil_div(hb, 8 * bh);
     uint64_t slice = uint64_t(l.row_pitch / 64) * blocks_y * 512 * bh;
     for (uint32_t z = 0; z < depth; z++)
