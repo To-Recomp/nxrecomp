@@ -1,5 +1,6 @@
 // Command buffers: every call records a host-side command (cmd.hpp); the queue plays the list back on the GPU thread.
 #include <cstring>
+#include <cstdio>
 #include "nvn_state.hpp"
 
 namespace nxrt::nvn {

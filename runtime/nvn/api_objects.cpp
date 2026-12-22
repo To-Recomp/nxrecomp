@@ -1,6 +1,7 @@
 // Device, queue, window, memory pools, buffers, textures, samplers, pools, programs, syncs and events.
 #include <chrono>
 #include <cstring>
+#include <cstdio>
 #include "gpu.hpp"
 #include "nvn_state.hpp"
 

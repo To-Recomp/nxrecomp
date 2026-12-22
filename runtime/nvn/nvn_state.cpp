@@ -1,4 +1,5 @@
 // Per-process NVN state, the function table, nvnBootstrapLoader and install().
+#include <cstdio>
 #include "nvn_state.hpp"
 #include <cstdarg>
 #include <array>

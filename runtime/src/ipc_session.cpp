@@ -81,6 +81,7 @@ Result hle_session_request(Process& p, KThread& t, std::shared_ptr<HleConn>& con
     std::vector<uint8_t> in(p.mem.host(buf), p.mem.host(buf) + size);
     if (!ipc_parse(in.data(), in.size(), buf, m, err)) p.fatal("malformed IPC request: %s", err.c_str());
     IpcResponse resp;
+    if (m.type == IPC_Close) return rc::Success;      // CloseSession message: no reply; the client closes its handle next
     if (m.type >= kTipcFirstType) {                // TIPC request: raw data = arguments, command id = type - 16
         CmifRequest treq;
         treq.cmd_id = m.type - kTipcFirstType;

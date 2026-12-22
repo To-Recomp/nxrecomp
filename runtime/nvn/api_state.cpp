@@ -1,4 +1,5 @@
 // Builders and state objects: plain data in guest memory (layouts in guest_layout.hpp); no host objects involved.
+#include <cstdio>
 #include "nvn_state.hpp"
 #include <cstring>
 

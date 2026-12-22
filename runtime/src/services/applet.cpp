@@ -34,6 +34,7 @@ public:
         cmd(6, "GetPerformanceMode", &ICommonStateGetter::GetPerformanceMode);
         cmd(8, "GetBootMode", &ICommonStateGetter::GetBootMode);
         cmd(9, "GetCurrentFocusState", &ICommonStateGetter::GetFocus);
+        cmd(66, "SetCpuBoostMode", &ICommonStateGetter::Nop);
         cmd(900, "SetRequestExitToLibraryAppletAtExecuteNextProgramEnabled", &ICommonStateGetter::Nop);
         cmd(60, "GetDefaultDisplayResolution", &ICommonStateGetter::GetResolution);
         cmd(61, "GetDefaultDisplayResolutionChangeEvent", &ICommonStateGetter::GetResolutionEvent);
