@@ -136,11 +136,13 @@ struct Analyzer {
     };
 
     bool resolve_jump_table(uint64_t br_pc, unsigned rn, std::vector<uint64_t>& out, uint64_t fn_entry) {
+        fn_entry_hint = fn_entry;
         if (resolve_jt(br_pc, rn, out, 0)) return true;
         out.clear();
         return br_pc - fn_entry <= 0x4000 && resolve_jt(br_pc, rn, out, fn_entry);
     }
     // sim_from != 0: simulate registers linearly from that address (the table base may be set up in an earlier block)
+    uint64_t fn_entry_hint = 0;
     bool resolve_jt(uint64_t br_pc, unsigned rn, std::vector<uint64_t>& out, uint64_t sim_from) {
         // find block start: walk back until a control-flow instruction
         uint64_t start = br_pc;
@@ -273,6 +275,7 @@ struct Analyzer {
                 v = t.c + nxrt::ops::extend_val(e, t.ext, t.sh);
             }
             bool plausible = v != ~0ull && !(v & 3) && p.in_text(v);
+            if (plausible && count < 0 && (v < fn_entry_hint || v > br_pc + 0x4000)) plausible = false;   // unbounded table: stay near the function
             if (!plausible) { if (count >= 0) return false; break; }
             out.push_back(v);
         }

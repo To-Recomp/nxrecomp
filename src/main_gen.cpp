@@ -104,7 +104,16 @@ int main(int argc, char** argv) {
     if (const char* q = std::getenv("NX_GOT")) { auto it = prog.got_names.find(std::strtoull(q, nullptr, 16)); std::printf("  got %s -> %s\n", q, it == prog.got_names.end() ? "(none)" : it->second.c_str()); }
     if (const char* q = std::getenv("NX_WHO")) {       // NX_WHO=<hex address>: which functions contain it
         uint64_t a = std::strtoull(q, nullptr, 16);
-        for (auto& f : prog.fns) if (std::binary_search(f.pcs.begin(), f.pcs.end(), a)) std::printf("  %llx is in f_%llx (origin %s, noreturn %d, %zu insns)\n", (unsigned long long)a, (unsigned long long)f.entry, nxa::origin_name(f.origin), f.noreturn, f.pcs.size());
+        for (auto& f : prog.fns) if (std::binary_search(f.pcs.begin(), f.pcs.end(), a)) {
+            std::printf("  %llx is in f_%llx (origin %s, noreturn %d, %zu insns)\n", (unsigned long long)a, (unsigned long long)f.entry, nxa::origin_name(f.origin), f.noreturn, f.pcs.size());
+            for (uint64_t pc : f.pcs) {      // who reaches it
+                uint32_t w; prog.fetch(pc, w); a64::Insn i = a64::decode(w, pc);
+                bool ft = !a64::ends_block(i) && pc + 4 == a;
+                bool br = (i.op == a64::Op::B || i.op == a64::Op::BCond || i.op == a64::Op::CBZ || i.op == a64::Op::TBZ) && uint64_t(i.imm) == a;
+                bool tb = false; auto it = f.tables.find(pc); if (it != f.tables.end()) for (uint64_t t : it->second) if (t == a) tb = true;
+                if (ft || br || tb) std::printf("    reached from %llx (%s%s%s) word %08x\n", (unsigned long long)pc, ft ? "fallthrough " : "", br ? "branch " : "", tb ? "jump table" : "", w);
+            }
+        }
     }
     if (std::getenv("NX_DEBUG")) {
         std::map<uint64_t, int> cnt;
