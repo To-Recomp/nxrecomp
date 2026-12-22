@@ -87,17 +87,22 @@ void device_get_proc_address(Ctx& c) {
 
 class ScreenshotPresenter final : public Presenter {
 public:
-    ScreenshotPresenter(std::shared_ptr<Presenter> next, double after, std::string file) : next_(std::move(next)), after_(after), file_(std::move(file)), t0_(std::chrono::steady_clock::now()) {}
+    ScreenshotPresenter(std::shared_ptr<Presenter> next, double after, std::string file) : next_(std::move(next)), after_(after), interval_(after), file_(std::move(file)), t0_(std::chrono::steady_clock::now()) {}
     void present(const Frame& f) override {
-        if (!done_ && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count() >= after_) {
-            done_ = true;
-            if (!write_png(file_, f.width, f.height, f.rgba)) std::fprintf(stderr, "[nvn] cannot write screenshot %s\n", file_.c_str());
-            else std::fprintf(stderr, "[nvn] screenshot of frame %llu (%ux%u) written to %s\n", (unsigned long long)f.number, f.width, f.height, file_.c_str());
+        double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
+        if (!done_ && el >= after_) {
+            // a file name containing "%d" makes the screenshot periodic: one every `after_` seconds, numbered by the elapsed second
+            bool periodic = file_.find("%d") != std::string::npos;
+            std::string name = file_;
+            if (periodic) { char b[512]; std::snprintf(b, sizeof b, file_.c_str(), int(el)); name = b; after_ += interval_; }
+            else done_ = true;
+            if (!write_png(name, f.width, f.height, f.rgba)) std::fprintf(stderr, "[nvn] cannot write screenshot %s\n", name.c_str());
+            else std::fprintf(stderr, "[nvn] screenshot of frame %llu (%ux%u) written to %s\n", (unsigned long long)f.number, f.width, f.height, name.c_str());
         }
         if (next_) next_->present(f);
     }
 private:
-    std::shared_ptr<Presenter> next_; double after_; std::string file_; std::chrono::steady_clock::time_point t0_; bool done_ = false;
+    std::shared_ptr<Presenter> next_; double after_, interval_; std::string file_; std::chrono::steady_clock::time_point t0_; bool done_ = false;
 };
 } // namespace
 
