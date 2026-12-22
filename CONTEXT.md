@@ -11,6 +11,12 @@ Static recompiler and run-time for Nintendo Switch (Horizon OS, AArch64) games. 
 - **Dispatch table**: flat table over the code range, `GuestFn` per 4-byte slot; indirect calls (`blr`, `br`) look the target up in it and fall back to the host-function registry.
 - **Service**: an IPC server of Horizon the game talks to through `svcSendSyncRequest` (sm:, fsp-srv, hid, vi, nvdrv, audout...). Implemented in C++ in the run-time, session handles are kernel objects.
 - **NVN**: the Switch's native GPU API. The game obtains a function table through `nvnBootstrapLoader`; the run-time provides that table.
+- **Process**: the run-time object for one running title (`nxrt::Process`): guest memory, handle table, kernel lock, threads, services, host back end. One kernel mutex protects all wait lists; every guest thread blocks on its own condition variable.
+- **Guest thread**: a host thread (explicit 64 MiB stack) running generated functions with its own `Ctx`; created by `svcCreateThread`/`StartThread`, ended by `svcExitThread` (an exception unwinds the host stack). The process ends on `svcExitProcess` or when the last started thread has exited.
+- **Memory state map**: what `svcQueryMemory` reports (type, permission, attribute per block); kept next to, and separate from, the host protection of the flat reservation.
+- **Interface**: a C++ service object (`nxrt::Interface`) with a table of command handlers; **IpcCall** is the decoded request (payload, handles, buffers) plus the response being built; **HleConn** is the object table of one session (several objects behind one handle once converted to a *domain*).
+- **RomFS image**: the RomFS binary format synthesised at run time from the player's romfs folder and served as `IStorage`; the SDK parses it itself.
+- **Host back end**: `HostBackend` (audio sinks, controller input): SDL2 or the null one.
 
 ## Rules
 

@@ -22,10 +22,18 @@ const char* runner_usage() {
            "  <exefs-dir>      folder with rtld, main, sdk, subsdk*, main.npdm (plain NSO files)\n"
            "  --romfs <dir>    extracted romfs folder (served to the game as its content storage)\n"
            "  --save <dir>     host folder for the game's save data (default: user data dir)\n"
-           "  --headless       no window, no audio device, no input\n"
+           "  --language <c>   system language (default en-US; ja fr de it es zh-CN ko nl pt ru zh-TW en-GB fr-CA es-419 zh-Hans zh-Hant pt-BR)\n"
+           "  --headless       no window, no audio device (audio is consumed in real time and dropped), no input\n"
            "  --log-services   print every IPC request (service::command and result)\n"
            "  --trace-svc      print every supervisor call after it completed\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n";
+}
+
+static int language_index(const std::string& v, std::string& err) {
+    static const char* codes[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW", "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+    for (int i = 0; i < 18; i++) if (v == codes[i]) return i;
+    err = "unknown language '" + v + "' (ja en-US fr de it es zh-CN ko nl pt ru zh-TW en-GB fr-CA es-419 zh-Hans zh-Hant pt-BR)";
+    return -1;
 }
 
 bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
@@ -37,6 +45,7 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         if (a == "--romfs") { if (!val(o.cfg.romfs_dir)) return false; }
         else if (a == "--save") { if (!val(o.cfg.save_dir)) return false; }
         else if (a == "--program") { if (!val(o.program)) return false; }
+        else if (a == "--language") { std::string v; if (!val(v)) return false; o.cfg.language = language_index(v, err); if (o.cfg.language < 0) return false; }
         else if (a == "--headless") o.cfg.headless = true;
         else if (a == "--log-services") o.cfg.log_services = true;
         else if (a == "--trace-svc") o.cfg.trace_svc = true;
@@ -117,6 +126,7 @@ int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
     if (!p.load(prog, err)) { std::fprintf(stderr, "[nxrt] cannot load the program: %s\n", err.c_str()); return 2; }
     if (p.cfg.save_dir.empty()) p.cfg.save_dir = default_save_dir(p.npdm.title_id);
     install_crash_handler(&p);
+    if (!p.cfg.headless) { if (auto sdl = make_sdl_backend()) p.host = std::move(sdl); }
     std::fprintf(stderr, "[nxrt] title %016" PRIX64 " '%s', %zu modules, entry 0x%" PRIx64 ", main thread priority %u core %u\n",
                  p.npdm.title_id, p.npdm.name.c_str(), p.modules.size(), p.entry_pc, p.npdm.main_thread_priority, p.npdm.default_core);
     int code = p.run();
