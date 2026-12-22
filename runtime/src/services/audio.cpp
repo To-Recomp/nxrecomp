@@ -77,6 +77,7 @@ public:
         if (!b || b.size < 0x28) return 0x1;
         uint64_t ptr, cap, size, off;
         std::memcpy(&ptr, b.p + 8, 8); std::memcpy(&cap, b.p + 16, 8); std::memcpy(&size, b.p + 24, 8); std::memcpy(&off, b.p + 32, 8);
+        if (proc.cfg.log_services) proc.log("audio", "append tag=0x%llx descriptor=%llu bytes: ptr=0x%llx cap=0x%llx size=0x%llx off=0x%llx", (unsigned long long)tag, (unsigned long long)b.size, (unsigned long long)ptr, (unsigned long long)cap, (unsigned long long)size, (unsigned long long)off);
         if (size == 0) {       // empty buffer: completes at once
             std::lock_guard<std::mutex> lk(s->m); s->released.push_back(tag); s->event->signal(); return 0;
         }
