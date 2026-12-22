@@ -9,7 +9,7 @@ namespace nxrt {
 
 class HostThread {
 public:
-    HostThread() = default;
+    HostThread();
     ~HostThread();
     HostThread(const HostThread&) = delete;
     HostThread& operator=(const HostThread&) = delete;

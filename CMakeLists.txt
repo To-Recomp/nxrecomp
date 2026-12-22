@@ -10,3 +10,5 @@ target_link_libraries(nso_test nxload)
 add_test(NAME nso_test COMMAND nso_test)
 add_executable(nso-info tools/nso_info.cpp)
 target_link_libraries(nso-info nxload)
+
+add_subdirectory(runtime)

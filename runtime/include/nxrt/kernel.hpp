@@ -349,6 +349,7 @@ private:
     const GeneratedProgram* prog_ = nullptr;
     std::vector<KThread*> condvar_, mutex_waiters_, arb_waiters_;
     uint64_t rng_state_ = 0x9E3779B97F4A7C15ull;
+    uint32_t res_limit_handle_ = 0;
 };
 
 // Convenience: guest thread behind a Ctx (set by the run-time for every guest thread).

@@ -67,6 +67,7 @@ void HostThread::detach() {
     done_ = true;
 }
 
+HostThread::HostThread() = default;
 HostThread::~HostThread() { if (started_ && !done_) detach(); }
 
 } // namespace nxrt
