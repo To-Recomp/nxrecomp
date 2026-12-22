@@ -328,7 +328,7 @@ def main():
     sh([args.nxgen, '--test-words', os.path.join(args.work, 'words.txt'), gen])
     build = os.path.join(args.work, 'build')
     wrap = args.wrap.split() if args.wrap else []
-    sh(wrap + ['cmake', '-S', args.root, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DNXRT_DIFFTEST_GEN_DIR=' + gen], stdout=subprocess.DEVNULL)
+    sh(wrap + ['cmake', '-S', args.root, '-B', build, '-DCMAKE_BUILD_TYPE=Release', '-DNXRT_DIFFTEST_GEN_DIR=' + gen], stdout=subprocess.DEVNULL)
     t1 = time.time()
     sh(wrap + ['cmake', '--build', build, '--target', 'difftest_run', '-j', str(args.jobs)], stdout=subprocess.DEVNULL)
     print('compiled harness in %.0fs' % (time.time() - t1))

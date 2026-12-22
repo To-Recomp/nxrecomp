@@ -33,6 +33,14 @@ target_link_libraries(a64_test nxfront)
 nx_strict_fp(a64_test)
 add_test(NAME a64_test COMMAND a64_test)
 
+# CTest: quick differential subset against Unicorn; skipped (exit 77) when Python, unicorn or capstone are missing.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+  add_test(NAME difftest_quick COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/difftest.py
+           --nxgen $<TARGET_FILE:nx-gen> --root ${CMAKE_SOURCE_DIR} --work ${CMAKE_BINARY_DIR}/difftest --words 4 --states 3)
+  set_tests_properties(difftest_quick PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
+endif()
+
 # Differential test runner (tools/difftest.py): -DNXRT_DIFFTEST_GEN_DIR=<dir with t_*.cpp from nx-gen --test-words>
 if(NXRT_DIFFTEST_GEN_DIR)
   file(GLOB NXRT_DIFFTEST_SOURCES ${NXRT_DIFFTEST_GEN_DIR}/t_*.cpp)

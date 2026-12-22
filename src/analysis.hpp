@@ -10,7 +10,7 @@
 
 namespace nxa {
 
-enum class Origin : uint8_t { Entry, DynSym, BlTarget, PointerTable, CodeAddress, TailCall, PrologueScan, NumOrigins };
+enum class Origin : uint8_t { Entry, DynSym, BlTarget, PointerTable, CodeAddress, TailCall, PrologueScan, GapScan, NumOrigins };
 const char* origin_name(Origin o);
 
 struct Module {

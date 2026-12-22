@@ -13,7 +13,7 @@ using a64::Insn;
 using a64::Op;
 
 const char* origin_name(Origin o) {
-    static const char* n[] = {"entry", "dynsym", "bl-target", "pointer-table", "code-address", "tail-call", "prologue-scan"};
+    static const char* n[] = {"entry", "dynsym", "bl-target", "pointer-table", "code-address", "tail-call", "prologue-scan", "gap-scan"};
     return n[size_t(o)];
 }
 
@@ -480,6 +480,33 @@ void discover(Program& p) {
                 a.entries.erase(pc);
                 if (r.undecodable) { a.bad_entries.insert(pc); continue; }
                 a.add_entry(pc, Origin::PrologueScan);
+                a.run_worklist();
+            }
+        }
+        // gap scan: the first decodable instruction of every uncovered run (code only reachable through pointers
+        // computed at run time, e.g. lazy-binding stubs). Rejected if the trial scan hits an undecodable word.
+        for (size_t mi = 0; mi < p.mods.size(); ++mi) {
+            auto& m = p.mods[mi];
+            uint64_t pc = m.text_begin;
+            while (pc < m.text_end) {
+                if (a.covered[mi][(pc - m.text_begin) / 4]) { pc += 4; continue; }
+                uint64_t run = pc;
+                while (run < m.text_end && !a.covered[mi][(run - m.text_begin) / 4]) run += 4;
+                uint64_t cand = pc;
+                for (; cand < run; cand += 4) {
+                    uint32_t w; p.fetch(cand, w);
+                    Insn i = a64::decode(w, cand);
+                    bool pad = (i.op == Op::Undef && i.sub == 1) || (i.op == Op::Hint && i.sub == 0);
+                    if (!pad) break;
+                }
+                pc = run;
+                if (cand >= run || a.entries.count(cand) || a.bad_entries.count(cand)) continue;
+                Analyzer::ScanResult r;
+                a.entries[cand] = Origin::GapScan;
+                a.scan(cand, r);
+                a.entries.erase(cand);
+                if (r.undecodable || r.pcs.size() < 2) { a.bad_entries.insert(cand); continue; }
+                a.add_entry(cand, Origin::GapScan);
                 a.run_worklist();
             }
         }
