@@ -299,6 +299,25 @@ public:
     }
 };
 
+// ---------------------------------------------------------------- aoc -------------------------------------------------
+// Add-on content: the player has none installed (count 0). Command ids as in Ryujinx's IAddOnContentManager.
+class IAddOnContentManager : public Interface {
+public:
+    explicit IAddOnContentManager(Process& p) : Interface(p, "aoc:u") {
+        cmd(2, "CountAddOnContent", &IAddOnContentManager::Count);
+        cmd(3, "ListAddOnContent", &IAddOnContentManager::List);
+        cmd(5, "GetAddOnContentBaseId", &IAddOnContentManager::BaseId);
+        cmd(7, "PrepareAddOnContent", &IAddOnContentManager::Prepare);
+        cmd(8, "GetAddOnContentListChangedEvent", &IAddOnContentManager::ChangedEvent);
+        cmd(10, "GetAddOnContentListChangedEventWithProcessId", &IAddOnContentManager::ChangedEvent);
+    }
+    Result Count(IpcCall& c) { c.push<uint32_t>(0); return 0; }
+    Result List(IpcCall& c) { c.push<uint32_t>(0); return 0; }
+    Result BaseId(IpcCall& c) { c.push<uint64_t>(proc.npdm.title_id + 0x1000); return 0; }
+    Result Prepare(IpcCall&) { return 0x7D0A4 /* no such add-on content */; }
+    Result ChangedEvent(IpcCall& c) { c.out_copy_handle(proc.add_handle(proc.new_event())); return 0; }
+};
+
 } // namespace
 
 void register_system_services(Process& p) {
@@ -309,6 +328,7 @@ void register_system_services(Process& p) {
     p.services["time:s"] = [](Process& pr) { return std::make_shared<ITimeManager>(pr, "time:s"); };
     p.services["pctl"] = [](Process& pr) { return std::make_shared<IParentalControlFactory>(pr); };
     p.services["acc:u0"] = [](Process& pr) { return std::make_shared<IAccountService>(pr); };
+    p.services["aoc:u"] = [](Process& pr) { return std::make_shared<IAddOnContentManager>(pr); };
     p.services["csrng"] = [](Process& pr) { return std::make_shared<ICsrng>(pr); };
 }
 

@@ -52,7 +52,7 @@ Services (`sm:` is the only named port; `sm:GetService` aborts naming any other 
 | `audout:u` | IAudioOut with queued PCM16 buffers played through SDL (or consumed in real time without a device) |
 | `audren:u` | registered, aborts on its first command (the CRI Atom library may use it: the abort names the command) |
 | `time:u`, `time:s` | standard user/network/local clocks, steady clock, time zone service (always UTC) |
-| `pctl`, `acc:u0`, `csrng` | minimal single-user answers / random bytes |
+| `pctl`, `acc:u0`, `csrng`, `aoc:u` | minimal single-user answers, random bytes, no add-on content |
 
 Host back ends: `HostBackend` provides controller input and audio sinks. SDL2 (found on the system, or downloaded with `-DNXRT_FETCH_SDL=ON`) reads the first game controller, falling back to the keyboard (arrows d-pad, WASD left stick, K/J/I/U = A/B/X/Y, Q/E = L/R, 1/3 = ZL/ZR, Enter/Backspace = +/-; needs the window owner to pump events); `--headless` selects the null back end.
 
