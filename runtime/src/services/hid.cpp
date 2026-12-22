@@ -142,9 +142,15 @@ public:
     HidState& st;
     Result CreateAppletResource(IpcCall& c) { c.pop<uint64_t>(); c.out_object(std::make_shared<IAppletResource>(proc)); return 0; }
     Result Aruid(IpcCall& c) { c.pop<uint64_t>(); return 0; }
-    Result SetStyle(IpcCall& c) { uint32_t s = c.pop<uint32_t>(); c.pop<uint64_t>(); st.style_set = s; st.style_event->signal(); return 0; }
+    Result SetStyle(IpcCall& c) { uint32_t s = c.pop<uint32_t>(); c.pop<uint64_t>(); st.style_set = s; proc.log("hid", "SetSupportedNpadStyleSet 0x%x", s); st.style_event->signal(); return 0; }
     Result GetStyle(IpcCall& c) { c.pop<uint64_t>(); c.push<uint32_t>(st.style_set); return 0; }
-    Result SetIdTypes(IpcCall& c) { c.pop<uint64_t>(); return 0; }
+    Result SetIdTypes(IpcCall& c) {
+        c.pop<uint64_t>();
+        BufRef b = c.in_buf(0);
+        std::string ids; for (uint64_t i = 0; b && i + 4 <= b.size; i += 4) { uint32_t v; std::memcpy(&v, b.p + i, 4); char t[16]; std::snprintf(t, sizeof t, " 0x%x", v); ids += t; }
+        proc.log("hid", "SetSupportedNpadIdType:%s", ids.c_str());
+        return 0;
+    }
     Result ActivateNpad(IpcCall& c) { c.pop<uint64_t>(); st.active = true; st.style_event->signal(); return 0; }
     Result ActivateRev(IpcCall& c) { c.pop<uint32_t>(); c.pop<uint64_t>(); st.active = true; st.style_event->signal(); return 0; }
     Result AcquireStyleEvent(IpcCall& c) { c.pop<uint32_t>(); c.pop<uint64_t>(); c.pop<uint64_t>(); c.out_copy_handle(proc.add_handle(st.style_event)); return 0; }
