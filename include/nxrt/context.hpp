@@ -29,6 +29,7 @@ struct Ctx {
     // Exclusive monitor: address and the value seen by the last load-exclusive.
     uint64_t excl_addr;
     uint64_t excl_val;
+    uint64_t excl_val2;    // second value seen by a load-exclusive pair (ldxp/ldaxp)
     uint8_t  excl_size;    // 0 = no monitor set
     uint8_t* mem;          // host pointer of guest address 0 (guest memory is one flat reservation)
     void*    rt;           // run-time (thread/process) back pointer, owned by the run-time

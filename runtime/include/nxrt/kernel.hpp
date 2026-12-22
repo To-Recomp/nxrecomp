@@ -1,0 +1,357 @@
+// Horizon kernel emulation: process, threads, handles, synchronisation objects, SVCs.
+//
+// Threading model: every guest thread is a host thread that runs recompiled functions with its own
+// Ctx. All kernel state (thread wait lists, events, address arbiter, sessions) is protected by one
+// kernel mutex (`Process::lock`); every blocked thread waits on its own condition variable so wake
+// ups are targeted and ordered by guest priority (lower number = higher priority, FIFO inside a
+// priority). Guest memory has its own mutex. The documented limit: no priority inheritance, no
+// real core affinity (threads run in parallel on the host).
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdarg>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+#include "nxrt/context.hpp"
+#include "nxrt/hostthread.hpp"
+#include "nxrt/ipc.hpp"
+#include "nxrt/memory.hpp"
+#include "nxrt/npdm.hpp"
+#include "nxrt/nso.hpp"
+#include "nxrt/rt.hpp"
+
+namespace nxrt {
+
+class Process;
+class KThread;
+class Interface;
+
+// ---- guest address-space layout (AS39, deterministic) -----------------------------------------------
+namespace layout {
+constexpr uint64_t kHostFnBase     = 0x04000000ull;          // reserved trampoline region for host functions
+constexpr uint64_t kHostFnStride   = 16;
+constexpr uint32_t kHostFnMax      = 1u << 16;
+constexpr uint64_t kCodeBase       = 0x08000000ull;          // = ASLR region base, first NSO
+constexpr uint64_t kAliasBase      = 0x1000000000ull;        // alias region (MapMemory targets, shared memory)
+constexpr uint64_t kAliasSize      = 0x1000000000ull;
+constexpr uint64_t kHeapBase       = 0x2000000000ull;        // heap region (SetHeapSize)
+constexpr uint64_t kHeapSize       = 0x1000000000ull;
+constexpr uint64_t kStackBase      = 0x3000000000ull;        // stack region (MapMemory destinations)
+constexpr uint64_t kStackSize      = 0x1000000000ull;
+constexpr uint64_t kTlsBase        = 0x4000000000ull;        // thread-local / IO region
+constexpr uint64_t kTlsSize        = 0x0010000000ull;
+constexpr uint64_t kAslrBase       = 0x08000000ull;
+constexpr uint64_t kAslrSize       = 0x7FF8000000ull;
+constexpr uint64_t kMainStackBase  = 0x4100000000ull;        // main thread stack (Normal memory, inside TLS/IO region gap)
+constexpr uint64_t kTlsSlotSize    = 0x200;
+constexpr uint64_t kTotalMemory    = 0xC8000000ull;          // application memory pool (3.125 GiB)
+constexpr uint64_t kSystemResource = 0;
+}
+
+// ---- kernel objects --------------------------------------------------------------------------------
+enum class KType { Thread, ReadableEvent, WritableEvent, ClientSession, ServerSession, ServerPort, ClientPort,
+                   SharedMemory, TransferMemory, Process, ResourceLimit };
+
+class KObject {
+public:
+    virtual ~KObject() = default;
+    virtual KType type() const = 0;
+};
+
+// Object a thread can wait on (svcWaitSynchronization). signaled() is evaluated under Process::lock.
+class KSyncObject : public KObject {
+public:
+    std::vector<KThread*> waiters;
+    virtual bool signaled() const = 0;
+};
+
+class KReadableEvent : public KSyncObject {
+public:
+    explicit KReadableEvent(Process& p) : proc(p) {}
+    KType type() const override { return KType::ReadableEvent; }
+    bool signaled() const override { return sig; }
+    void signal();                  // thread-safe; callable from host service threads
+    void clear();
+    bool is_signaled();             // thread-safe snapshot
+    Process& proc;
+    bool sig = false;
+};
+
+class KWritableEvent : public KObject {
+public:
+    explicit KWritableEvent(std::shared_ptr<KReadableEvent> r) : readable(std::move(r)) {}
+    KType type() const override { return KType::WritableEvent; }
+    std::shared_ptr<KReadableEvent> readable;
+};
+
+// Shared memory. Host-created objects (hid, fonts...) are written by the host through write(), which
+// updates the backing store and every guest view. Writes made by guest code to a view are NOT visible
+// through other views or to the host (the flat host reservation cannot alias pages portably).
+class KSharedMemory : public KObject {
+public:
+    KType type() const override { return KType::SharedMemory; }
+    explicit KSharedMemory(Process& p, uint64_t sz) : proc(p), size(sz), backing(sz, 0) {}
+    Process& proc;
+    uint64_t size;
+    std::vector<uint8_t> backing;
+    std::mutex mtx;
+    std::vector<uint64_t> views;           // guest addresses currently mapped
+    void write(uint64_t offset, const void* data, size_t n);
+    void read(uint64_t offset, void* data, size_t n);
+};
+
+class KTransferMemory : public KObject {
+public:
+    KType type() const override { return KType::TransferMemory; }
+    uint64_t addr = 0, size = 0; uint32_t perm = 0;
+};
+
+class KResourceLimit : public KObject {
+public:
+    KType type() const override { return KType::ResourceLimit; }
+};
+
+class KProcessObj : public KObject {
+public:
+    KType type() const override { return KType::Process; }
+};
+
+// ---- IPC sessions ---------------------------------------------------------------------------------------
+// Server object implemented in C++ (HLE service). One HleConn per session handle; a domain session holds
+// many objects behind one handle.
+struct HleConn {
+    std::vector<std::shared_ptr<Interface>> objects;   // objects[0] = root, object id = index + 1
+    bool domain = false;
+    std::vector<uint32_t> free_ids;
+    uint32_t pointer_buffer_size = 0x8000;
+    std::mutex mtx;
+};
+
+// A request queued on a guest-implemented server session.
+struct GuestRequest {
+    KThread* client = nullptr;
+    uint64_t client_buf = 0;
+    std::vector<uint8_t> msg;
+    bool done = false;
+    Result result = 0;
+};
+
+class KServerSession : public KSyncObject {
+public:
+    KType type() const override { return KType::ServerSession; }
+    bool signaled() const override { return !pending.empty() || client_closed; }
+    std::deque<GuestRequest*> pending;
+    GuestRequest* current = nullptr;
+    bool client_closed = false;
+    Process* proc = nullptr;
+};
+
+class KClientSession : public KObject {
+public:
+    KType type() const override { return KType::ClientSession; }
+    ~KClientSession() override;
+    std::shared_ptr<HleConn> hle;               // HLE-served session, or
+    std::shared_ptr<KServerSession> server;     // guest-served session
+    Process* proc = nullptr;
+};
+
+class KServerPort : public KSyncObject {
+public:
+    KType type() const override { return KType::ServerPort; }
+    bool signaled() const override { return !pending.empty(); }
+    std::deque<std::shared_ptr<KServerSession>> pending;
+    std::string name;
+};
+class KClientPort : public KObject {
+public:
+    KType type() const override { return KType::ClientPort; }
+    std::shared_ptr<KServerPort> server;
+};
+
+// ---- handle table ---------------------------------------------------------------------------------------------
+class HandleTable {
+public:
+    static constexpr uint32_t kPseudoProcess = 0xFFFF8000u, kPseudoThread = 0xFFFF8001u;
+    static constexpr uint32_t kCapacity = 0x4000;
+    // 0 on exhaustion
+    uint32_t add(std::shared_ptr<KObject> o);
+    std::shared_ptr<KObject> get(uint32_t h) const;
+    template <class T> std::shared_ptr<T> get_as(uint32_t h) const { return std::dynamic_pointer_cast<T>(get(h)); }
+    // Removes the handle and returns the object so the caller drops it outside the kernel lock.
+    std::shared_ptr<KObject> remove(uint32_t h);
+    size_t count() const;
+private:
+    struct Slot { std::shared_ptr<KObject> obj; uint32_t lin = 0; };
+    mutable std::mutex mtx_;
+    std::vector<Slot> slots_;
+    std::vector<uint32_t> free_;
+    uint32_t next_lin_ = 1;
+};
+
+// ---- threads ---------------------------------------------------------------------------------------------------------------
+enum class WaitKind { None, Sync, ArbLock, CondVar, AddrArb, Sleep };
+
+class KThread : public KSyncObject {
+public:
+    KType type() const override { return KType::Thread; }
+    bool signaled() const override { return exited; }
+
+    Process* proc = nullptr;
+    Ctx ctx{};
+    uint32_t handle = 0;
+    uint64_t tid = 0;
+    int priority = 44;
+    int ideal_core = 0;
+    uint64_t core_mask = 1;
+    uint64_t tls = 0;
+    uint64_t entry = 0, arg = 0, stack_top = 0;
+    std::string name;
+    bool started = false, exited = false, is_main = false;
+
+    // blocking bookkeeping (under Process::lock)
+    std::condition_variable cv;
+    WaitKind wait = WaitKind::None;
+    bool woken = false;
+    Result wake_result = 0;
+    bool cancel_sync = false;
+    uint64_t wait_addr = 0;          // mutex address (ArbLock/CondVar) or arbiter address (AddrArb)
+    uint64_t cv_key = 0;
+    uint32_t mutex_tag = 0;          // handle value stored into the mutex when this thread owns it
+    uint64_t wait_seq = 0;           // arrival order for FIFO ties
+    uint64_t last_pc_hint = 0;       // lr at the last SVC, for diagnostics
+    uint32_t last_svc = 0;
+
+    HostThread host;
+};
+
+// Thrown (host exceptions) to unwind a guest thread's native stack.
+struct ThreadExit {};
+struct ProcessExit { int code; };
+
+// ---- process configuration / host callbacks ---------------------------------------------------------------------
+struct ProcessConfig {
+    std::string exefs_dir;
+    std::string romfs_dir;
+    std::string save_dir;          // per-title save root on the host (created on demand)
+    bool headless = false;
+    bool log_services = false;
+    bool trace_svc = false;
+    std::string name = "game";
+};
+
+class Process {
+public:
+    explicit Process(const ProcessConfig& cfg);
+    ~Process();
+    Process(const Process&) = delete;
+    Process& operator=(const Process&) = delete;
+
+    // ---- life cycle ----
+    // Load NSOs from cfg.exefs_dir (rtld first, then main, subsdk0..9, sdk), main.npdm, reserve memory.
+    bool load(const GeneratedProgram& prog, std::string& err);
+    // Load only the memory image/threads machinery with caller-provided modules (tests).
+    bool init_memory(std::string& err);
+    bool load_modules(std::vector<LoadedModule> mods, std::string& err);
+    // Create the main thread (x0 = 0, x1 = handle, pc = entry) and block until the process exits.
+    int run();
+    // Create the main thread and start it at `entry` with x0 = x0, x1 = handle (tests / custom entry).
+    KThread* start_main_thread(uint64_t entry, uint64_t x0 = 0);
+    int wait_exit();
+
+    // ---- execution of guest code ----
+    void register_program(const GeneratedProgram& prog);
+    uint64_t register_host_function(GuestFn fn, const char* name);   // returns the guest address
+    void call(Ctx& c, uint64_t target);                             // nxrt_dispatch implementation
+    void svc(KThread& t, uint32_t imm);
+
+    // ---- kernel services for HLE code ----
+    uint32_t add_handle(std::shared_ptr<KObject> o) { return handles.add(std::move(o)); }
+    std::shared_ptr<KReadableEvent> new_event() { return std::make_shared<KReadableEvent>(*this); }
+    uint32_t make_session(std::shared_ptr<Interface> root);         // new client session handle served by root
+    KThread* current_thread() const;
+    uint64_t tick() const;                                          // 19.2 MHz counter
+    uint64_t ns_since_start() const;
+    [[noreturn]] void fatal(const char* fmt, ...) const;
+    void log(const char* tag, const char* fmt, ...) const;
+    void logv(const char* tag, const char* fmt, va_list ap) const;
+
+    // ---- public state ----
+    ProcessConfig cfg;
+    NpdmInfo npdm;
+    GuestMemory mem;
+    HandleTable handles;
+    std::vector<LoadedModule> modules;
+    std::mutex lock;                                    // kernel lock
+    std::condition_variable exit_cv;
+
+    // named ports served by C++ ("sm:") and the services behind `sm:`
+    using Factory = std::function<std::shared_ptr<Interface>(Process&)>;
+    std::map<std::string, Factory> named_ports;
+    std::map<std::string, Factory> services;
+    std::map<std::string, std::shared_ptr<KServerPort>> guest_ports;   // ManageNamedPort registrations
+
+    // memory bookkeeping
+    uint64_t heap_size = 0;
+    uint64_t entry_pc = 0;
+    uint64_t pid = 0x51;
+
+    // ---- svc implementation helpers (used by svc.cpp and tests) ----
+    KThread* new_thread(uint64_t entry, uint64_t arg, uint64_t stack_top, int prio, int core, const char* name);
+    uint64_t alloc_tls();
+    void free_tls(uint64_t a);
+    // resolve a (possibly pseudo) thread handle
+    std::shared_ptr<KThread> thread_from_handle(KThread& cur, uint32_t h);
+    void start_host_thread(KThread& t);
+    void thread_main(KThread* t);
+    void wake_one(KThread* t, Result r);                // under lock: unblock t with result r
+    void notify_waiters(KSyncObject& o);                // under lock
+    Result wait_sync(KThread& t, const uint32_t* hs, uint32_t n, int64_t timeout_ns, int32_t& index);
+    Result arbitrate_lock(KThread& t, uint32_t owner, uint64_t addr, uint32_t tag);
+    Result arbitrate_unlock(KThread& t, uint64_t addr);
+    Result wait_pwk(KThread& t, uint64_t addr, uint64_t key, uint32_t tag, int64_t timeout_ns);
+    void signal_pwk(uint64_t key, int32_t count);
+    Result wait_for_address(KThread& t, uint64_t addr, uint32_t type, int32_t value, int64_t timeout_ns);
+    Result signal_to_address(uint64_t addr, uint32_t type, int32_t value, int32_t count);
+    Result sleep(KThread& t, int64_t ns);
+    Result send_sync_request(KThread& t, uint32_t handle, uint64_t buf, uint64_t size);
+    Result reply_and_receive(KThread& t, uint64_t buf, uint64_t size, const uint32_t* hs, uint32_t n, uint32_t reply_target, int64_t timeout_ns, int32_t& index);
+    Result get_info(KThread& t, uint32_t id0, uint32_t handle, uint64_t id1, uint64_t& out);
+    void request_exit(int code);
+    bool terminating() const { return terminating_.load(); }
+
+private:
+    void do_svc_(KThread& t, uint32_t imm);
+    Result mutex_unlock_locked_(KThread& cur, uint64_t addr, uint32_t& value_out, KThread*& new_owner);
+    void try_acquire_mutex_locked_(KThread* req);
+    std::shared_ptr<KThread> find_thread_locked_(uint32_t tid);
+
+    std::vector<std::shared_ptr<KThread>> threads_;   // all threads ever created and not yet reaped
+    uint64_t next_tid_ = 0x80;
+    uint64_t wait_seq_ = 0;
+    std::vector<uint64_t> free_tls_;
+    uint64_t tls_next_ = layout::kTlsBase;
+    std::atomic<bool> terminating_{false};
+    int exit_code_ = 0;
+    bool exited_ = false;
+    std::chrono::steady_clock::time_point start_;
+    mutable std::mutex log_mtx_;
+    std::atomic<GuestFn> host_fns_[layout::kHostFnMax]{};
+    std::vector<std::string> host_fn_names_;
+    std::atomic<uint32_t> n_host_fns_{0};
+    const GeneratedProgram* prog_ = nullptr;
+    std::vector<KThread*> condvar_, mutex_waiters_, arb_waiters_;
+    uint64_t rng_state_ = 0x9E3779B97F4A7C15ull;
+};
+
+// Convenience: guest thread behind a Ctx (set by the run-time for every guest thread).
+inline KThread* thread_of(Ctx& c) { return static_cast<KThread*>(c.rt); }
+
+} // namespace nxrt
