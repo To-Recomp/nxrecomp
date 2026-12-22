@@ -535,7 +535,7 @@ void discover(Program& p) {
                 a.entries[cand] = Origin::GapScan;
                 a.scan(cand, r);
                 a.entries.erase(cand);
-                if (r.undecodable || r.pcs.size() < 2) { a.bad_entries.insert(cand); continue; }
+                if (r.undecodable || r.pcs.empty() || (r.pcs.size() < 2 && !(r.tails.size() == 1 || r.exits))) { a.bad_entries.insert(cand); continue; }
                 a.add_entry(cand, Origin::GapScan);
                 a.run_worklist();
             }
