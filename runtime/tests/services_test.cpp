@@ -2,6 +2,7 @@
 // computed (calendar dates, parcel bytes, mixing) or taken from the switchbrew layouts.
 #include "fixture.hpp"
 #include "nxrt/service_list.hpp"
+#include "nxrt/nvdrv.hpp"
 #include <cstring>
 
 using namespace nxt;
@@ -289,12 +290,77 @@ void test_vi_and_nvdrv() {
     // nvdrv
     Rpc nv(s, s.make("nvdrv"));
     CHECK_EQ(nv.call(3, bytes_of(uint32_t(0x100000)), {}, {}, {0x10, 0x11}).r, 0u);
-    std::memcpy(s.p->mem.host(H + 0x300), "/dev/nvmap\0", 11);
-    auto op = nv.call(0, {}, {{H + 0x300, 11}});
-    CHECK_EQ(Rpc::get<int32_t>(op, 0), 1); CHECK_EQ(Rpc::get<uint32_t>(op, 4), 0u);
-    auto qe = nv.call(4, [] { std::vector<uint8_t> v; int32_t fd = 1; uint32_t e = 0; append(v, &fd, 4); append(v, &e, 4); return v; }());
-    CHECK_EQ(qe.copied.size(), 1u);
-    CHECK_EQ(Rpc::get<uint32_t>(nv.call(2, bytes_of(int32_t(1)))), 0u);
+    auto open_dev = [&](const char* path) {
+        std::memset(s.p->mem.host(H + 0x300), 0, 0x40); std::strcpy(reinterpret_cast<char*>(s.p->mem.host(H + 0x300)), path);
+        auto op = nv.call(0, {}, {{H + 0x300, 0x40}});
+        CHECK_EQ(Rpc::get<uint32_t>(op, 4), 0u);
+        return Rpc::get<int32_t>(op, 0);
+    };
+    // ioctl helper: argument block in/out through A and B buffers, returns the nvdrv result
+    auto ioctl = [&](int32_t fd, uint32_t code, std::vector<uint8_t>& blk) {
+        uint64_t in = H + 0x1000, out = H + 0x2000;
+        std::memcpy(s.p->mem.host(in), blk.data(), blk.size());
+        std::vector<uint8_t> pl; append(pl, &fd, 4); append(pl, &code, 4);
+        auto r = nv.call(1, pl, {{in, blk.size()}}, {{out, blk.size()}});
+        std::memcpy(blk.data(), s.p->mem.host(out), blk.size());
+        return Rpc::get<uint32_t>(r);
+    };
+    auto w32 = [](std::vector<uint8_t>& v, size_t o, uint32_t x) { std::memcpy(&v[o], &x, 4); };
+    auto r32 = [](const std::vector<uint8_t>& v, size_t o) { uint32_t x; std::memcpy(&x, &v[o], 4); return x; };
+    auto w64 = [](std::vector<uint8_t>& v, size_t o, uint64_t x) { std::memcpy(&v[o], &x, 8); };
+    auto r64 = [](const std::vector<uint8_t>& v, size_t o) { uint64_t x; std::memcpy(&x, &v[o], 8); return x; };
+    int32_t nvmap = open_dev("/dev/nvmap");
+    CHECK_EQ(nvmap, 1);
+    // nvmap: CREATE 0xC0080101 (size rounds up to a page), ALLOC 0xC0200104, PARAM 0xC00C0109
+    std::vector<uint8_t> cr(8, 0); w32(cr, 0, 0x1800);
+    CHECK_EQ(ioctl(nvmap, 0xC0080101, cr), 0u);
+    uint32_t handle = r32(cr, 4);
+    CHECK(handle != 0);
+    std::vector<uint8_t> al(0x20, 0); w32(al, 0, handle); w32(al, 12, 0x20000); al[16] = 0; w64(al, 24, 0);
+    CHECK_EQ(ioctl(nvmap, 0xC0200104, al), (uint32_t)nv::InsufficientMemory);       // no backing address: refused
+    w64(al, 24, H + 0x10000);
+    CHECK_EQ(ioctl(nvmap, 0xC0200104, al), 0u);
+    std::vector<uint8_t> pa(12, 0); w32(pa, 0, handle); w32(pa, 4, 1);               // size
+    CHECK_EQ(ioctl(nvmap, 0xC00C0109, pa), 0u); CHECK_EQ(r32(pa, 8), 0x2000u);
+    w32(pa, 4, 2); CHECK_EQ(ioctl(nvmap, 0xC00C0109, pa), 0u); CHECK_EQ(r32(pa, 8), 0x20000u);
+    w32(pa, 4, 99); CHECK_EQ(ioctl(nvmap, 0xC00C0109, pa), (uint32_t)nv::BadParameter);
+    // ctrl-gpu GET_CHARACTERISTICS 0xC0B04705
+    int32_t ctrl = open_dev("/dev/nvhost-ctrl-gpu");
+    std::vector<uint8_t> ch(0xB0, 0);
+    CHECK_EQ(ioctl(ctrl, 0xC0B04705, ch), 0u);
+    CHECK_EQ(r64(ch, 0), 0xA0ull);
+    CHECK_EQ(r32(ch, 16), 0x120u); CHECK_EQ(r32(ch, 20), 0xBu); CHECK_EQ(r32(ch, 24), 0xA1u);   // arch, impl, rev
+    CHECK_EQ(r64(ch, 16 + 16), 0x40000ull);                                                       // L2 cache size
+    CHECK_EQ(r64(ch, 16 + 80), 0x55ull);                                                          // flags
+    CHECK_EQ(r32(ch, 16 + 88), 0x902Du); CHECK_EQ(r32(ch, 16 + 92), 0xB197u);                     // 2D, 3D class
+    CHECK_EQ(r64(ch, 16 + 144), 0x6230326d67ull);                                                 // "gm20b"
+    auto cev = nv.call(4, [] { std::vector<uint8_t> v; int32_t fd = 2; uint32_t e = 1; append(v, &fd, 4); append(v, &e, 4); return v; }());
+    CHECK_EQ(cev.copied.size(), 1u);
+    // as-gpu: ALLOC_SPACE 0xC0182102, MAP_BUFFER_EX 0xC0284106, UNMAP 0xC0084105, GET_VA_REGIONS 0xC0404108
+    int32_t as = open_dev("/dev/nvhost-as-gpu");
+    std::vector<uint8_t> vr(0x40, 0);
+    CHECK_EQ(ioctl(as, 0xC0404108, vr), 0u);
+    CHECK_EQ(r32(vr, 8), 0x30u); CHECK_EQ(r64(vr, 16), 0x20000000ull); CHECK_EQ(r64(vr, 40), 0x400000000ull);
+    CHECK_EQ(r64(vr, 32), (0x400000000ull - 0x20000000ull) / 0x1000);
+    std::vector<uint8_t> mp(0x28, 0); w32(mp, 8, handle); w32(mp, 12, 0x1000); w64(mp, 24, 0x2000);
+    CHECK_EQ(ioctl(as, 0xC0284106, mp), 0u);
+    uint64_t va = r64(mp, 32);
+    CHECK(va >= 0x20000000ull && va % 0x1000 == 0);
+    NvState& nst = nv_state(*s.p);
+    CHECK_EQ(nst.gpu_maps.at(va).guest, H + 0x10000);
+    std::vector<uint8_t> mp2(0x28, 0); w32(mp2, 8, handle); w32(mp2, 12, 0x1000); w64(mp2, 24, 0x1000);
+    CHECK_EQ(ioctl(as, 0xC0284106, mp2), 0u);
+    CHECK(r64(mp2, 32) >= va + 0x2000);                                                          // disjoint from the first mapping
+    std::vector<uint8_t> um(8, 0); w64(um, 0, va);
+    CHECK_EQ(ioctl(as, 0xC0084105, um), 0u);
+    CHECK_EQ(ioctl(as, 0xC0084105, um), (uint32_t)nv::BadParameter);                              // already unmapped
+    // channel: ALLOC_GPFIFO_EX2 0xC018481B returns the syncpoint of the channel in the fence
+    int32_t gpu = open_dev("/dev/nvhost-gpu");
+    std::vector<uint8_t> gf(0x18, 0); w32(gf, 0, 0x800);
+    CHECK_EQ(ioctl(gpu, 0xC018481B, gf), 0u);
+    CHECK(r32(gf, 12) != 0);
+    CHECK_EQ(Rpc::get<uint32_t>(nv.call(2, bytes_of(int32_t(nvmap)))), 0u);
+    CHECK_EQ(Rpc::get<uint32_t>(nv.call(2, bytes_of(int32_t(nvmap)))), (uint32_t)nv::BadParameter);
 }
 
 void test_acc_pctl_csrng() {
