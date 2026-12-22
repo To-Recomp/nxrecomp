@@ -75,6 +75,7 @@ static std::shared_ptr<KClientSession> new_client_for(Process& p, std::shared_pt
 
 Result hle_session_request(Process& p, KThread& t, std::shared_ptr<HleConn>& connp, uint64_t buf, uint64_t size) {
     HleConn& conn = *connp;
+    std::lock_guard<std::mutex> req_lock(conn.req_mtx);
     if (!p.mem.is_accessible(buf, size, MP_RW)) return rc::InvalidAddress;
     IpcMessage m; std::string err;
     std::vector<uint8_t> in(p.mem.host(buf), p.mem.host(buf) + size);

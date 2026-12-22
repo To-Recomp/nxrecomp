@@ -58,7 +58,7 @@ struct HostFs {
             if (j == std::string::npos) j = p.size();
             std::string part = p.substr(i, j - i);
             if (part == "..") return false;
-            if (!part.empty() && part != ".") rel /= fs::u8path(part);
+            if (!part.empty() && part != ".") rel /= fs::path(std::u8string(part.begin(), part.end()));
             i = j + 1;
         }
         out = root / rel;

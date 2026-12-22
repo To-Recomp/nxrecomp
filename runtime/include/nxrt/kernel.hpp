@@ -133,7 +133,8 @@ struct HleConn {
     bool domain = false;
     std::vector<uint32_t> free_ids;
     uint32_t pointer_buffer_size = 0x8000;
-    std::mutex mtx;
+    std::mutex mtx;        // protects `objects`/`domain`
+    std::mutex req_mtx;    // one request at a time per session, as on the real server thread
 };
 
 // A request queued on a guest-implemented server session.

@@ -404,6 +404,7 @@ int main() {
     CHECK_EQ(p.npdm.core_mask(), 7ull);
     CHECK_EQ(p.npdm.prio_min, 28u); CHECK_EQ(p.npdm.prio_max, 59u);
     CHECK_EQ(p.npdm.handle_table_size, 0x200u);
+    CHECK(p.npdm.svc_mask[1] && p.npdm.svc_mask[23] && !p.npdm.svc_mask[0] && !p.npdm.svc_mask[24]);   // 0x1fffffcf: bits 5..28 -> svc 1..23
     p.services["test:svc"] = [](Process& pr) { return std::make_shared<ITest>(pr); };
     int code = p.run();
     CHECK_EQ(code, 0);

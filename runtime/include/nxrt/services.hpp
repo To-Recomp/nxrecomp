@@ -10,10 +10,12 @@
 //
 // Commands that are not registered abort the process with the service and command number.
 #pragma once
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include "nxrt/kernel.hpp"
