@@ -337,24 +337,34 @@ void Gpu::read_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, uin
 void Gpu::write_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, const uint8_t* src, uint64_t rs, uint64_t is) { host_to_texture(t, v, r, src, rs, is); }
 
 // Packaged textures: the game hands over block-linear data in a memory pool; de-swizzle it once, on first use.
-// Texture storage the game fills itself (it streams block-linear texels into the pool memory the texture lives in): signature of the bytes, re-uploaded
-// when it changes. Large storage is sampled (256 blocks of 64 bytes spread over it, first and last included).
-uint64_t Gpu::guest_signature(uint64_t base, uint64_t size) const {
-    uint64_t h = 1469598103934665603ull; bool any = false;
+// Texture storage the game fills itself (it streams block-linear texels into the pool memory a texture lives in, e.g. glyphs of a text atlas drawn on demand):
+// signature of the bytes, re-uploaded when it changes. Storage up to 4 MiB is hashed completely once per submitted list; larger storage is sampled (256 blocks of
+// 64 bytes spread over it) and hashed completely every 32nd list.
+uint64_t Gpu::guest_signature(uint64_t base, uint64_t size, bool full) const {
+    uint64_t h[4] = {1469598103934665603ull, 1099511628211ull, 14695981039346656037ull, 0x9E3779B97F4A7C15ull}; bool any = false;
     auto mix = [&](uint64_t off, uint64_t n) {
         const uint8_t* p = mem + base + off;
-        for (uint64_t i = 0; i + 8 <= n; i += 8) { uint64_t w; std::memcpy(&w, p + i, 8); any |= w != 0; h = (h ^ w) * 1099511628211ull; }
+        uint64_t acc = 0;
+        for (uint64_t i = 0; i + 32 <= n; i += 32) {
+            uint64_t w[4]; std::memcpy(w, p + i, 32);
+            acc |= w[0] | w[1] | w[2] | w[3];
+            for (int k = 0; k < 4; k++) h[k] = (h[k] ^ w[k]) * 1099511628211ull;
+        }
+        any |= acc != 0;
     };
-    if (size <= 16384) mix(0, size & ~7ull);
-    else for (int i = 0; i < 256; i++) mix((size - 64) / 255 * uint64_t(i) & ~7ull, 64);
-    return any ? (h | 1) : 0;                       // 0 = all sampled bytes are zero: nothing loaded yet
+    if (full || size <= 16384) mix(0, size & ~31ull);
+    else for (int i = 0; i < 256; i++) mix((size - 64) / 255 * uint64_t(i) & ~31ull, 64);
+    uint64_t r = h[0] ^ (h[1] * 31) ^ (h[2] * 131) ^ (h[3] * 1313);
+    return any ? (r | 1) : 0;                       // 0 = every hashed byte is zero: nothing loaded yet
 }
 void Gpu::sync_guest_texture(TextureObj& t) {
     if (nvn_.cfg.log && t.sig_epoch == ~0ull && (t.host_authoritative || !(t.packaged || t.pool))) { t.sig_epoch = 1; std::fprintf(stderr, "[nvn] sampled texture obj %llu %ux%u fmt 0x%x: %s\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, t.host_authoritative ? "GPU-written" : "no pool storage"); }
     if (t.host_authoritative) return;
     uint64_t base = t.packaged ? t.packaged : (t.pool ? t.pool->addr + uint64_t(t.offset) : 0);
     if (!base) return;
-    uint64_t sig = guest_signature(base, t.layout.total);
+    if (t.checked_list == list_epoch_) return;                  // once per submitted list
+    t.checked_list = list_epoch_;
+    uint64_t sig = guest_signature(base, t.layout.total, t.layout.total <= (4u << 20) || (list_epoch_ & 31) == 0);
     if (nvn_.cfg.log && t.sig_epoch == ~0ull) { t.sig_epoch = 0; std::fprintf(stderr, "[nvn] first sampled use: texture obj %llu %ux%u fmt 0x%x storage 0x%llx size %llu sig %llx\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, (unsigned long long)base, (unsigned long long)t.layout.total, (unsigned long long)sig); }
     if (sig == t.guest_sig) return;
     if (nvn_.cfg.log) std::fprintf(stderr, "[nvn] texture obj %llu %ux%u fmt 0x%x: guest storage 0x%llx %s\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, (unsigned long long)base, sig ? "changed, uploading" : "is zero");
@@ -768,6 +778,7 @@ void Gpu::copy_texture_to_texture(const Cmd& c) {
 
 // ---- command playback -----------------------------------------------------------------------------------------------------------------------
 void Gpu::run_list(std::shared_ptr<const CmdList> l) {
+    list_epoch_++;
     uint32_t draws = 0, clears = 0, copies = 0;
     for (const Cmd& c : *l) {
         exec(c);

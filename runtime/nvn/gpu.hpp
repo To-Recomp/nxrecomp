@@ -53,7 +53,8 @@ private:
     uint64_t upload_cached(uint64_t addr, uint64_t size, uint64_t pad_to = 0);
     void upload_guest_texture(TextureObj& t, uint64_t base);
     void sync_guest_texture(TextureObj& t);
-    uint64_t guest_signature(uint64_t base, uint64_t size) const;
+    uint64_t guest_signature(uint64_t base, uint64_t size, bool full) const;
+    uint64_t list_epoch_ = 0;
     void draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance);
     void draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance);
     void clear_color(int index, const uint32_t* bits, int mask, char kind);

@@ -91,6 +91,7 @@ struct TextureObj : HostObj {
     uint64_t guest_sig = 0;                                   // sampled signature of the guest memory the host copy was built from
     uint64_t sig_epoch = ~0ull;
     bool uploaded = false;
+    uint64_t checked_list = ~0ull;                            // submitted-list counter at the last guest-storage check
     ~TextureObj();
 };
 struct RtSet : HostObj { std::vector<std::pair<std::shared_ptr<TextureObj>, ViewDesc>> v; };
