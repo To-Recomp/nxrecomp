@@ -20,6 +20,8 @@ struct Module {
     uint64_t end = 0;                          // end of image incl. bss (absolute)
     std::vector<uint8_t> image;                // [base, base + file-backed size): text, rodata, data with relocations applied
     uint32_t n_relocs = 0;
+    bool dynamic = false;                      // an NRO the game loads with nn::ro: placed at a fixed base by the run-time's ldr:ro, not by the process loader
+    std::string build_id;                      // hex of the 32 build-id bytes
     bool contains(uint64_t a) const { return a >= base && a < end; }
     bool in_text(uint64_t a) const { return a >= text_begin && a < text_end; }
 };
@@ -57,9 +59,12 @@ struct Program {
     bool in_text(uint64_t a) const { auto* m = module_of(a); return m && m->in_text(a); }
 };
 
+// A plugin (NRO) translated together with the process modules: it is analysed and generated at `base`, where the run-time's ldr:ro service maps it.
+struct NroSpec { std::string name, path; uint64_t base = 0; };
+
 // Load the named modules from `exefs_dir`, place them with nxrt::layout_modules, apply the
 // relocations of their MOD0 dynamic sections and discover every function.
-bool analyze(const std::string& exefs_dir, const std::vector<std::string>& names, Program& out, std::string& err);
+bool analyze(const std::string& exefs_dir, const std::vector<std::string>& names, Program& out, std::string& err, const std::vector<NroSpec>& nros = {});
 // Discover functions of an already loaded program (used by tests with hand-built modules).
 void discover(Program& p);
 

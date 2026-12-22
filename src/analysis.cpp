@@ -39,7 +39,7 @@ struct Sym { std::string name; uint64_t value; uint8_t info; uint16_t shndx; };
 // Parse the dynamic section of one module: returns symbols and applies relocations that are resolvable.
 struct DynInfo {
     std::vector<Sym> syms;
-    uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0;
+    uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, relr = 0, relrsz = 0;
     std::vector<uint64_t> init_funcs;
 };
 
@@ -56,6 +56,8 @@ bool parse_dynamic(Module& m, uint32_t mod0, DynInfo& di) {
         case 7: di.rela = v; break;
         case 8: di.relasz = v; break;
         case 23: di.jmprel = v; break;
+        case 36: di.relr = v; break;
+        case 35: di.relrsz = v; break;
         case 2: di.pltrelsz = v; break;
         case 6: symtab = v; break;
         case 5: strtab = v; break;
@@ -567,16 +569,24 @@ void discover(Program& p) {
         for (uint8_t c : a.covered[mi]) { if (c) ++s.insns_unique; else ++s.text_words_unreached; }
 }
 
-bool analyze(const std::string& dir, const std::vector<std::string>& names, Program& out, std::string& err) {
+bool analyze(const std::string& dir, const std::vector<std::string>& names, Program& out, std::string& err, const std::vector<NroSpec>& nros) {
     std::vector<nxrt::LoadedModule> lm(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
         lm[i].name = names[i];
         if (!nxrt::read_nso(dir + "/" + names[i], lm[i].nso, err)) return false;
     }
     nxrt::layout_modules(lm);
+    for (const NroSpec& ns : nros) {   // plugins keep the base they were given; their names show in the module table
+        nxrt::LoadedModule l; l.name = ns.name; l.base = ns.base;
+        if (!nxrt::read_nro(ns.path, l.nso, err)) return false;
+        lm.push_back(std::move(l));
+    }
     out.mods.clear();
-    for (auto& l : lm) {
+    for (size_t li = 0; li < lm.size(); ++li) {
+        auto& l = lm[li];
         Module m;
+        m.dynamic = li >= names.size();
+        { static const char* hx = "0123456789abcdef"; for (int b = 0; b < 32; ++b) { m.build_id += hx[l.nso.build_id[b] >> 4]; m.build_id += hx[l.nso.build_id[b] & 15]; } }
         m.name = l.name; m.base = l.base;
         const auto& n = l.nso;
         m.text_begin = l.base + n.text.mem_offset; m.text_end = m.text_begin + n.text.data.size();
@@ -593,15 +603,15 @@ bool analyze(const std::string& dir, const std::vector<std::string>& names, Prog
     std::unordered_map<std::string, uint64_t> global;
     for (size_t i = 0; i < out.mods.size(); ++i) {
         uint32_t mod0 = lm[i].nso.mod0_offset;
-        if (!parse_dynamic(out.mods[i], mod0, dyn[i])) { err = "module " + names[i] + ": no valid MOD0 / dynamic section"; return false; }
+        if (!parse_dynamic(out.mods[i], mod0, dyn[i])) { err = "module " + out.mods[i].name + ": no valid MOD0 / dynamic section"; return false; }
         for (auto& s : dyn[i].syms) {
             if (s.shndx == 0 || s.name.empty()) continue;
             uint8_t bind = s.info >> 4;
             uint64_t addr = out.mods[i].base + s.value;
             out.exports.push_back({s.name, addr});
-            if (bind == 1 || bind == 2) global.emplace(s.name, addr);
+            if ((bind == 1 || bind == 2) && !out.mods[i].dynamic) global.emplace(s.name, addr);
         }
-        for (uint64_t f : dyn[i].init_funcs) out.exports.push_back({"__init_" + names[i], f});
+        for (uint64_t f : dyn[i].init_funcs) out.exports.push_back({"__init_" + out.mods[i].name, f});
     }
     for (size_t i = 0; i < out.mods.size(); ++i) {
         Module& m = out.mods[i];
@@ -627,6 +637,20 @@ bool analyze(const std::string& dir, const std::vector<std::string>& names, Prog
         };
         apply(dyn[i].rela, dyn[i].relasz);
         apply(dyn[i].jmprel, dyn[i].pltrelsz);
+        if (dyn[i].relr) {   // RELR: an even entry is the address of a relative relocation, an odd one a bitmap of the 63 words after it
+            uint64_t where = 0;
+            auto rel = [&](uint64_t off) {
+                if (off + 8 > m.image.size()) return;
+                uint64_t val = m.base + rd64(m.image, off);
+                std::memcpy(&m.image[off], &val, 8);
+                ++m.n_relocs;
+            };
+            for (uint64_t o = dyn[i].relr; o + 8 <= dyn[i].relr + dyn[i].relrsz && o + 8 <= m.image.size(); o += 8) {
+                uint64_t e = rd64(m.image, o);
+                if ((e & 1) == 0) { rel(e); where = e + 8; }
+                else { for (unsigned b = 0; (e >> 1) >> b; ++b) if (((e >> 1) >> b) & 1) rel(where + 8ull * b); where += 8ull * 63; }
+            }
+        }
     }
     out.entry = out.mods[0].text_begin;
     discover(out);

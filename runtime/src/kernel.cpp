@@ -166,16 +166,19 @@ bool Process::load(const GeneratedProgram& prog, std::string& err) {
     if (!read_npdm(cfg.exefs_dir + "/main.npdm", npdm, err)) return false;
     if (!init_memory(err)) return false;
     std::vector<LoadedModule> mods;
+    std::vector<uint32_t> loaded_index;   // plugins (dynamic modules) are mapped by ldr:ro when the game loads them
     for (uint32_t i = 0; i < prog.n_modules; i++) {
+        if (prog.modules[i].dynamic) continue;
         LoadedModule m; m.name = prog.modules[i].name;
         if (!read_nso(cfg.exefs_dir + "/" + m.name, m.nso, err)) return false;
         mods.push_back(std::move(m));
+        loaded_index.push_back(i);
     }
     layout_modules(mods, layout::kCodeBase);
-    for (uint32_t i = 0; i < prog.n_modules; i++)
-        if (mods[i].base != prog.modules[i].base) {
-            err = "generated program was translated for module '" + mods[i].name + "' at a different base (generated 0x" +
-                  std::to_string(prog.modules[i].base) + ", layout 0x" + std::to_string(mods[i].base) + "): regenerate it";
+    for (size_t k = 0; k < mods.size(); k++)
+        if (mods[k].base != prog.modules[loaded_index[k]].base) {
+            err = "generated program was translated for module '" + mods[k].name + "' at a different base (generated 0x" +
+                  std::to_string(prog.modules[loaded_index[k]].base) + ", layout 0x" + std::to_string(mods[k].base) + "): regenerate it";
             return false;
         }
     entry_pc = prog.entry;

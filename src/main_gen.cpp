@@ -30,6 +30,19 @@ static const char* kStrictFlagsCMake =
     "  set(NX_GEN_FLAGS -O1 -frounding-math -ffp-contract=off -fno-strict-aliasing -w)\n"
     "endif()\n";
 
+// Writes a file only when its content changes, so that rerunning the generator does not make the build recompile unchanged sources.
+static void write_if_changed(const std::string& path, const std::string& text) {
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (in) {
+            std::string old((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (old == text) return;
+        }
+    }
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
 static int cmd_decode(const char* path, const char* base) {
     std::ifstream in(path, std::ios::binary);
     std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -79,15 +92,24 @@ int main(int argc, char** argv) {
     if (argc < 3) { std::fprintf(stderr, "usage: nx-gen <exefs_dir> <out_dir> [--modules rtld,main,sdk] [--files N]\n"); return 2; }
     std::string exefs = argv[1], outdir = argv[2];
     std::vector<std::string> names = {"rtld", "main", "sdk"};
+    std::vector<nxa::NroSpec> nros;
     size_t nfiles = 0;
     for (int i = 3; i < argc; ++i) {
-        if (!std::strcmp(argv[i], "--modules") && i + 1 < argc) names = split(argv[++i], ',');
+        if (!std::strcmp(argv[i], "--nro") && i + 1 < argc) {   // --nro NAME=FILE@0xBASE: a plugin the game loads with nn::ro, translated at BASE
+            std::string a = argv[++i];
+            size_t eq = a.find('='), at = a.rfind('@');
+            if (eq == std::string::npos || at == std::string::npos || at < eq) { std::fprintf(stderr, "--nro expects NAME=FILE@0xBASE\n"); return 2; }
+            nxa::NroSpec ns; ns.name = a.substr(0, eq); ns.path = a.substr(eq + 1, at - eq - 1); ns.base = std::strtoull(a.c_str() + at + 1, nullptr, 0);
+            if (ns.base & 0xfff) { std::fprintf(stderr, "--nro base must be page aligned\n"); return 2; }
+            nros.push_back(ns);
+        }
+        else if (!std::strcmp(argv[i], "--modules") && i + 1 < argc) names = split(argv[++i], ',');
         else if (!std::strcmp(argv[i], "--files") && i + 1 < argc) nfiles = size_t(std::atoi(argv[++i]));
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     auto t0 = Clock::now();
     nxa::Program prog; std::string err;
-    if (!nxa::analyze(exefs, names, prog, err)) { std::fprintf(stderr, "nx-gen: %s\n", err.c_str()); return 1; }
+    if (!nxa::analyze(exefs, names, prog, err, nros)) { std::fprintf(stderr, "nx-gen: %s\n", err.c_str()); return 1; }
     auto t1 = Clock::now();
     const nxa::Stats& st = prog.stats;
     std::printf("analysis: %.1fs\n", std::chrono::duration<double>(t1 - t0).count());
@@ -142,7 +164,14 @@ int main(int argc, char** argv) {
             for (auto& t : f.tables) if (t.second.size() > 100) std::printf("  big table at %llx in f_%llx: %zu\n", (unsigned long long)t.first, (unsigned long long)f.entry, t.second.size());
         }
     }
-    if (nfiles == 0) nfiles = std::max<size_t>(1, st.insns_total / 25000);
+    // Plugins (NROs) go to files of their own so that the files of the process modules do not change when a plugin is added or modified.
+    auto is_dyn = [&](const nxa::Function& f) { const nxa::Module* m = prog.module_of(f.entry); return m && m->dynamic; };
+    size_t main_insns = 0, nro_insns = 0;
+    for (auto& f : prog.fns) (is_dyn(f) ? nro_insns : main_insns) += f.pcs.size();
+    if (nfiles == 0) nfiles = std::max<size_t>(1, main_insns / 25000);
+    const size_t nmain = nfiles;
+    const size_t nnro = nro_insns ? std::max<size_t>(1, nro_insns / 250000 + 1) : 0;
+    nfiles = nmain + nnro;
     fs::create_directories(outdir);
     std::vector<std::ofstream> files(nfiles);
     std::vector<std::string> bodies(nfiles);
@@ -153,20 +182,28 @@ int main(int argc, char** argv) {
     env.is_entry = [&](uint64_t a) { return prog.by_entry.count(a) != 0; };
     env.fetch = [&](uint64_t a, uint32_t& w) { return prog.fetch(a, w); };
     env.is_noreturn = [&](uint64_t a) { auto it = prog.by_entry.find(a); return it != prog.by_entry.end() && prog.fns[it->second].noreturn; };
-    size_t per = st.insns_total / nfiles + 1, acc = 0, fidx = 0;
+    size_t per = main_insns / nmain + 1, acc = 0, fidx = 0;
+    size_t per_nro = nnro ? nro_insns / nnro + 1 : 1, acc_nro = 0, fidx_nro = 0;
     for (auto& f : prog.fns) {
-        if (acc >= per * (fidx + 1) && fidx + 1 < nfiles) ++fidx;
-        env.pcs = &f.pcs; env.tables = &f.tables; env.indirect_tail = &f.indirect_tail; env.called = &called[fidx];
-        bodies[fidx] += nxg::emit_function(env, f.entry);
-        defined[fidx].insert(f.entry);
-        reg[fidx].push_back(f.entry);
-        acc += f.pcs.size();
+        if (is_dyn(f)) {
+            if (acc_nro >= per_nro * (fidx_nro + 1) && fidx_nro + 1 < nnro) ++fidx_nro;
+            acc_nro += f.pcs.size();
+        } else {
+            if (acc >= per * (fidx + 1) && fidx + 1 < nmain) ++fidx;
+            acc += f.pcs.size();
+        }
+        const size_t fi = is_dyn(f) ? nmain + fidx_nro : fidx;
+        env.pcs = &f.pcs; env.tables = &f.tables; env.indirect_tail = &f.indirect_tail;
+        env.called = &called[fi];
+        bodies[fi] += nxg::emit_function(env, f.entry);
+        defined[fi].insert(f.entry);
+        reg[fi].push_back(f.entry);
     }
     auto t2 = Clock::now();
     size_t bytes = 0;
     for (size_t i = 0; i < nfiles; ++i) {
-        char name[64]; std::snprintf(name, sizeof name, "%s/gen_%04zu.cpp", outdir.c_str(), i);
-        std::ofstream out(name);
+        char name[64]; if (i < nmain) std::snprintf(name, sizeof name, "%s/gen_%04zu.cpp", outdir.c_str(), i); else std::snprintf(name, sizeof name, "%s/gen_nro_%04zu.cpp", outdir.c_str(), i - nmain);
+        std::ostringstream out;
         out << nxg::generated_prologue();
         for (uint64_t t : called[i]) out << "void " << nxg::fn_name(t) << "(Ctx&);\n";
         out << bodies[i];
@@ -174,6 +211,7 @@ int main(int argc, char** argv) {
         for (uint64_t e : reg[i]) { char b[96]; std::snprintf(b, sizeof b, "    reg(0x%llxull, %s);\n", (unsigned long long)e, nxg::fn_name(e).c_str()); out << b; }
         out << "}\n";
         bytes += bodies[i].size();
+        write_if_changed(name, out.str());
     }
     {
         std::ofstream out(outdir + "/gen_program.cpp");
@@ -185,8 +223,9 @@ int main(int argc, char** argv) {
         out << "Tables::Tables() {\n  g_tables = this;\n";
         for (auto& m : prog.mods) {
             char b[512];
-            std::snprintf(b, sizeof b, "  disp.emplace_back(0x%llxull);\n  mods.push_back({\"%s\", 0x%llxull, 0x%llxull, 0x%llxull, nullptr});\n",
-                (unsigned long long)((m.text_end - m.text_begin) / 4), m.name.c_str(), (unsigned long long)m.base, (unsigned long long)m.text_begin, (unsigned long long)m.text_end);
+            std::snprintf(b, sizeof b, "  disp.emplace_back(0x%llxull);\n  mods.push_back({\"%s\", 0x%llxull, 0x%llxull, 0x%llxull, nullptr, %u, \"%s\"});\n",
+                (unsigned long long)((m.text_end - m.text_begin) / 4), m.name.c_str(), (unsigned long long)m.base, (unsigned long long)m.text_begin, (unsigned long long)m.text_end,
+                m.dynamic ? 1u : 0u, m.build_id.c_str());
             out << b;
         }
         for (size_t i = 0; i < nfiles; ++i) out << "  nx_register_" << i << "(reg_fn);\n";
