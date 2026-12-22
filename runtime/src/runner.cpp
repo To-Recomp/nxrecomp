@@ -1,0 +1,153 @@
+#include "nxrt/runner.hpp"
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <csignal>
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
+
+namespace nxrt {
+
+const char* runner_usage() {
+    return "usage: nx-run <exefs-dir> --romfs <dir> [--save <dir>] [--headless] [--log-services] [--trace-svc]\n"
+           "              [--program <generated-library>]\n"
+           "  <exefs-dir>      folder with rtld, main, sdk, subsdk*, main.npdm (plain NSO files)\n"
+           "  --romfs <dir>    extracted romfs folder (served to the game as its content storage)\n"
+           "  --save <dir>     host folder for the game's save data (default: user data dir)\n"
+           "  --headless       no window, no audio device, no input\n"
+           "  --log-services   print every IPC request (service::command and result)\n"
+           "  --trace-svc      print every supervisor call after it completed\n"
+           "  --program <lib>  generated program library exporting nxrt_program_entry()\n";
+}
+
+bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto val = [&](std::string& dst) {
+            if (i + 1 >= argc) { err = a + " needs a value"; return false; }
+            dst = argv[++i]; return true; };
+        if (a == "--romfs") { if (!val(o.cfg.romfs_dir)) return false; }
+        else if (a == "--save") { if (!val(o.cfg.save_dir)) return false; }
+        else if (a == "--program") { if (!val(o.program)) return false; }
+        else if (a == "--headless") o.cfg.headless = true;
+        else if (a == "--log-services") o.cfg.log_services = true;
+        else if (a == "--trace-svc") o.cfg.trace_svc = true;
+        else if (a == "-h" || a == "--help") o.help = true;
+        else if (!a.empty() && a[0] == '-') { err = "unknown option " + a; return false; }
+        else if (o.cfg.exefs_dir.empty()) o.cfg.exefs_dir = a;
+        else { err = "unexpected argument " + a; return false; }
+    }
+    if (!o.help && o.cfg.exefs_dir.empty()) { err = "missing <exefs-dir>"; return false; }
+    return true;
+}
+
+std::string default_save_dir(uint64_t title) {
+    char t[32]; std::snprintf(t, sizeof t, "%016" PRIX64, title);
+    std::string base;
+#if defined(_WIN32)
+    const char* a = std::getenv("APPDATA");
+    base = a ? a : ".";
+#else
+    const char* x = std::getenv("XDG_DATA_HOME");
+    const char* h = std::getenv("HOME");
+    base = x && *x ? x : (h ? std::string(h) + "/.local/share" : ".");
+#endif
+    return base + "/nxrecomp/" + t;
+}
+
+// ---- crash diagnostics --------------------------------------------------------------------------------------
+static Process* g_proc = nullptr;
+
+static void report_fault(uint64_t host_addr) {
+    Process* p = g_proc;
+    KThread* t = p ? p->current_thread() : nullptr;
+    uint64_t base = p ? uint64_t(reinterpret_cast<uintptr_t>(p->mem.base())) : 0;
+    bool in_guest = p && host_addr >= base && host_addr < base + GuestMemory::kAsSize;
+    std::fprintf(stderr, "[nxrt] FATAL: host memory fault at 0x%" PRIx64, host_addr);
+    if (in_guest) {
+        uint64_t ga = host_addr - base;
+        MemInfo mi = p->mem.query(ga);
+        std::fprintf(stderr, ": guest address 0x%" PRIx64 " (block 0x%" PRIx64 "+0x%" PRIx64 " type 0x%x perm %u)", ga, mi.base, mi.size, mi.type, mi.perm);
+    }
+    std::fprintf(stderr, "\n");
+    if (t) std::fprintf(stderr, "        thread '%s' tid=%" PRIu64 " last svc 0x%02X lr=0x%" PRIx64 " sp=0x%" PRIx64 "\n",
+                        t->name.c_str(), t->tid, t->last_svc, t->ctx.x[30], t->ctx.sp);
+    std::fflush(stderr);
+}
+
+#if defined(_WIN32)
+static LONG WINAPI win_filter(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        report_fault(uint64_t(e->ExceptionRecord->ExceptionInformation[1]));
+        ExitProcess(139);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+void install_crash_handler(Process* p) { g_proc = p; SetUnhandledExceptionFilter(win_filter); }
+#else
+static void segv(int, siginfo_t* si, void*) {
+    report_fault(uint64_t(reinterpret_cast<uintptr_t>(si->si_addr)));
+    _exit(139);
+}
+void install_crash_handler(Process* p) {
+    g_proc = p;
+    static std::vector<char> altstack(1 << 16);
+    stack_t ss{}; ss.ss_sp = altstack.data(); ss.ss_size = altstack.size();
+    sigaltstack(&ss, nullptr);
+    struct sigaction sa{};
+    sa.sa_sigaction = segv; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+}
+#endif
+
+int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
+    ProcessConfig cfg = cfg_in;
+    Process p(cfg);
+    std::string err;
+    if (!p.load(prog, err)) { std::fprintf(stderr, "[nxrt] cannot load the program: %s\n", err.c_str()); return 2; }
+    if (p.cfg.save_dir.empty()) p.cfg.save_dir = default_save_dir(p.npdm.title_id);
+    install_crash_handler(&p);
+    std::fprintf(stderr, "[nxrt] title %016" PRIX64 " '%s', %zu modules, entry 0x%" PRIx64 ", main thread priority %u core %u\n",
+                 p.npdm.title_id, p.npdm.name.c_str(), p.modules.size(), p.entry_pc, p.npdm.main_thread_priority, p.npdm.default_core);
+    int code = p.run();
+    std::fflush(stderr);
+    return code;
+}
+
+int runner_main(int argc, char** argv, const GeneratedProgram* builtin) {
+    RunnerArgs a; std::string err;
+    if (!runner_parse(argc, argv, a, err)) { std::fprintf(stderr, "nx-run: %s\n%s", err.c_str(), runner_usage()); return 2; }
+    if (a.help) { std::fputs(runner_usage(), stdout); return 0; }
+    const GeneratedProgram* prog = builtin;
+    if (!prog) {
+        if (a.program.empty()) {
+            std::fprintf(stderr, "nx-run: no generated program. Translate the game with nx-gen, build the output and pass --program <library>\n"
+                                 "        (or run the executable the generated project builds).\n");
+            return 2;
+        }
+        using Entry = const GeneratedProgram* (*)();
+#if defined(_WIN32)
+        HMODULE h = LoadLibraryA(a.program.c_str());
+        Entry e = h ? reinterpret_cast<Entry>(GetProcAddress(h, "nxrt_program_entry")) : nullptr;
+#else
+        void* h = dlopen(a.program.c_str(), RTLD_NOW | RTLD_LOCAL);
+        Entry e = h ? reinterpret_cast<Entry>(dlsym(h, "nxrt_program_entry")) : nullptr;
+#endif
+        if (!h) { std::fprintf(stderr, "nx-run: cannot load %s\n", a.program.c_str()); return 2; }
+        if (!e) { std::fprintf(stderr, "nx-run: %s does not export nxrt_program_entry\n", a.program.c_str()); return 2; }
+        prog = e();
+    }
+    return runner_run(*prog, a.cfg);
+}
+
+} // namespace nxrt
