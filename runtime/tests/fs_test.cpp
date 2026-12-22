@@ -164,6 +164,7 @@ static void test_services(const fs::path& dir) {
     std::vector<uint8_t> om; uint32_t mode = 3; append(om, &mode, 4);
     auto of = sfs.call(8, om, {{P, 0x301}});
     CHECK_EQ(of.r, 0u);
+    {
     Rpc file(f, of.moved[0]);
     std::memcpy(f.p->mem.host(D), "WXYZ", 4);
     std::vector<uint8_t> wr; uint64_t woff = 4, wlen = 4; append(wr, &opt, 4); append(wr, &opt, 4); append(wr, &woff, 8); append(wr, &wlen, 8);
@@ -179,6 +180,8 @@ static void test_services(const fs::path& dir) {
     CHECK_EQ(Rpc::get<uint64_t>(file.call(4)), 16ull);
     uint64_t ns = 6; CHECK_EQ(file.call(3, bytes_of(ns)).r, 0u);
     CHECK_EQ(Rpc::get<uint64_t>(file.call(4)), 6ull);
+    }
+    f.p->handles.remove(of.moved[0]);           // close the file: Windows cannot rename or delete open files
     CHECK_EQ(fs::file_size(dir / "save" / "save" / "space0_type0_idx0_0" / "data.bin"), 6ull);
     // read-only open of a file for write is refused on a read-only fs; directories listing
     put_path(P2, "/sub");
