@@ -226,34 +226,59 @@ void test_hid() {
     CHECK_EQ(hid.call(103, bytes_of(aruid)).r, 0u);
     // wait for the updater thread to publish samples
     auto rd64 = [&](uint64_t off) { uint64_t v; shm->read(off, &v, 8); return v; };
+    // Offsets derived by hand from the libnx structures: npad 0 at 0x9A00; FullKey lifo at +0x28 (style u32 @0, assignment u32 @4,
+    // full key colour 0xC @8, joy colour 0x14 @0x14); lifo header 0x20 bytes {timestamp, buffer count 17, tail, count}; entries 0x30 each.
+    const uint64_t npad = 0x9A00, lifo = npad + 0x28, entries = lifo + 0x20;
     bool ok = false;
-    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); ok = rd64(0x9A00 + 0x40 + 24) >= 2; }
+    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); ok = rd64(lifo + 24) >= 2; }
     CHECK(ok);
-    uint32_t style_set; shm->read(0x9A00, &style_set, 4);
+    uint32_t style_set; shm->read(npad, &style_set, 4);
     CHECK_EQ(style_set, 1u);
-    uint64_t base = 0x9A00 + 0x40;
-    CHECK_EQ(rd64(base + 8), 17ull);
-    uint64_t tail = rd64(base + 16);
+    CHECK_EQ(rd64(lifo + 8), 17ull);
+    uint64_t tail = rd64(lifo + 16);
     CHECK(tail < 17);
-    uint64_t e = base + 0x20 + tail * 0x30;
-    CHECK_EQ(rd64(e + 16), uint64_t(NPAD_A | NPAD_Plus));
+    CHECK(rd64(lifo + 24) <= 16);                                   // the count saturates at 16, never 17
+    CHECK(rd64(lifo) > 0);                                           // timestamp (system tick)
+    uint64_t e = entries + tail * 0x30;
+    CHECK_EQ(rd64(e + 16), uint64_t(NPAD_A | NPAD_Plus));            // buttons: A = bit 0, Plus = bit 10 -> 0x401
+    CHECK_EQ(rd64(e + 16), 0x401ull);
     int32_t lx, ry; shm->read(e + 24, &lx, 4); shm->read(e + 36, &ry, 4);
     CHECK_EQ(lx, 12345); CHECK_EQ(ry, -777);
-    uint32_t attr; shm->read(e + 40, &attr, 4); CHECK_EQ(attr, 3u);
+    uint32_t attr; shm->read(e + 40, &attr, 4); CHECK_EQ(attr, 3u);   // connected | wired
     CHECK_EQ(rd64(e), rd64(e + 8));                                  // both sampling numbers agree
+    // the sampling number grows by one per entry: the previous slot holds number-1
+    uint64_t prev = entries + ((tail + 16) % 17) * 0x30;
+    CHECK_EQ(rd64(prev) + 1, rd64(e));
+    // ring behaviour: after enough updates the count stays 16 and the tail wraps modulo 17
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK_EQ(rd64(lifo + 24), 16ull);
+    CHECK(rd64(lifo + 16) < 17);
+    // scripted input: a press scheduled by the configuration shows up without any host pad
+    s.be->pad = PadState{};
+    s.p->cfg.scripted_input.push_back(ScriptedInput{uint64_t(NPAD_B), 0.0, 3600.0, true, 16384, -16384, 0, 0});
+    ok = false;
+    for (int i = 0; i < 500 && !ok; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        uint64_t t2 = rd64(lifo + 16), e2 = entries + t2 * 0x30;
+        int32_t sx, sy; shm->read(e2 + 24, &sx, 4); shm->read(e2 + 28, &sy, 4);
+        ok = rd64(e2 + 16) == uint64_t(NPAD_B) && sx == 16384 && sy == -16384;
+    }
+    CHECK(ok);
+    s.p->cfg.scripted_input.clear();
+    s.be->pad.connected = true; s.be->pad.buttons = NPAD_A | NPAD_Plus; s.be->pad.lx = 12345; s.be->pad.ry = -777;
     // the guest sees the same bytes in its mapping, and host updates keep flowing into it
     Ctx& c = s.tmain->ctx; c.rt = s.tmain; c.mem = s.p->mem.base();
     uint64_t at = layout::kAliasBase;
     CHECK_EQ(sv(c, 0x13, sh.copied[0], at, 0x40000, 1), 0ull);
-    uint64_t t0 = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + base + 16));
+    uint64_t t0 = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + lifo + 16));
     bool moved = false;
-    for (int i = 0; i < 500 && !moved; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); moved = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + base + 16)) != t0; }
+    for (int i = 0; i < 500 && !moved; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); moved = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + lifo + 16)) != t0; }
     CHECK(moved);
     CHECK_EQ(sv(c, 0x14, sh.copied[0], at, 0x40000), 0ull);
     // unplugged pad: style set cleared
     s.be->pad.connected = false;
     ok = false;
-    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); shm->read(0x9A00, &style_set, 4); ok = style_set == 0; }
+    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); shm->read(npad, &style_set, 4); ok = style_set == 0; }
     CHECK(ok);
 }
 

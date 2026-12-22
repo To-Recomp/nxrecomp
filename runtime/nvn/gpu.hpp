@@ -41,6 +41,7 @@ private:
     void trace_begin();
     void trace_end(const char* what, uint32_t mode, int count);
     uint32_t trace_query_ = 0;
+    uint32_t bind_logs_ = 0;
     void apply_and_prepare_draw(bool indexed);
     void apply_fixed_state();
     void apply_framebuffer();

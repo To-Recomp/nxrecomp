@@ -1,11 +1,13 @@
-// hid: shared memory fed from the host input back end, npad configuration commands.
+// hid: shared memory fed from the host input back end (plus scripted presses), npad configuration commands.
 //
-// Layout facts used (switchbrew "HID Shared Memory"): total 0x40000 bytes, npad entries start at
-// 0x9A00 with a stride of 0x5000 (players 1-8, handheld, other); inside an entry: style set @0,
-// assignment mode @4, FullKey lifo @0x40. A lifo is {u64 timestamp, u64 buffer count (17), u64 tail
-// index, u64 entry count} followed by 17 entries of {u64 sampling number, u64 sampling number, u64
-// buttons, s32 lx, ly, rx, ry, u32 attributes, u32 pad} (0x30 bytes). The remaining npad fields
-// (device type, properties, battery, six-axis lifos) are left zero: UNVERIFIED against real titles.
+// Layout (libnx HidSharedMemory / switchbrew "HID Shared Memory"): 0x40000 bytes; npad entries start at 0x9A00 with
+// a stride of 0x5000 (players 1-8, handheld, other). HidNpadInternalState: style set u32 @0x00, joy assignment mode
+// u32 @0x04 (0 dual), full key colour (0xC) @0x08, joy colour (0x14) @0x14, then the lifos: FullKey @0x28, Handheld
+// @0x378, JoyDual @0x6C8, JoyLeft @0xA18, JoyRight @0xD68 (each 0x350 bytes). A lifo is {u64 timestamp, u64 buffer
+// count (17), u64 tail index, u64 count (at most 16)} followed by 17 entries {u64 sampling number, u64 sampling
+// number, u64 buttons, s32 lx, ly, rx, ry, u32 attributes, u32 reserved} (0x30 bytes). A write advances the tail
+// by one (mod 17) and the count saturates at 16, as in Ryujinx's RingLifo. Not written (zero, unverified): colours,
+// device type, system properties, battery, six-axis lifos.
 #include "nxrt/service_list.hpp"
 #include <chrono>
 
@@ -13,8 +15,10 @@ namespace nxrt {
 
 namespace {
 
-constexpr uint64_t kShmSize = 0x40000, kNpadBase = 0x9A00, kNpadStride = 0x5000;
-constexpr uint32_t kStyleFullKey = 1;
+constexpr uint64_t kShmSize = 0x40000, kNpadBase = 0x9A00, kNpadStride = 0x5000, kLifoSize = 0x350;
+constexpr uint64_t kLifoOffset[] = {0x28 /*FullKey*/, 0x378 /*Handheld*/, 0x6C8 /*JoyDual*/, 0xA18 /*JoyLeft*/, 0xD68 /*JoyRight*/};
+enum : uint32_t { STYLE_FullKey = 1, STYLE_Handheld = 2, STYLE_JoyDual = 4, STYLE_JoyLeft = 8, STYLE_JoyRight = 16 };
+enum : uint32_t { ATTR_Connected = 1, ATTR_Wired = 2, ATTR_LeftConnected = 4, ATTR_LeftWired = 8, ATTR_RightConnected = 16, ATTR_RightWired = 32 };
 
 struct HidState {
     explicit HidState(Process& p) : proc(p), shm(std::make_shared<KSharedMemory>(p, kShmSize)) {
@@ -31,41 +35,61 @@ struct HidState {
             std::this_thread::sleep_until(next);
         }
     }
-    void update() {
+    // Pad state at this moment: the host back end plus the scripted presses/sticks of the configuration.
+    PadState sample() {
         PadState pad = input ? input->poll() : PadState{};
-        // npad 0 (player 1)
-        uint64_t base = kNpadBase;
-        uint8_t entry_hdr[8];
-        uint32_t style = pad.connected ? kStyleFullKey : 0;
-        std::memcpy(entry_hdr, &style, 4);
-        uint32_t assign = 0;
-        std::memcpy(entry_hdr + 4, &assign, 4);
-        shm->write(base, entry_hdr, 8);
-        // advance the lifo
+        double t = double(proc.ns_since_start()) / 1e9;
+        for (const auto& s : proc.cfg.scripted_input) {
+            if (t < s.at || t >= s.at + s.hold) continue;
+            pad.connected = true; pad.buttons |= s.buttons;
+            if (s.has_stick) { pad.lx = s.lx; pad.ly = s.ly; pad.rx = s.rx; pad.ry = s.ry; }
+        }
+        return pad;
+    }
+    uint32_t chosen_style() const {
+        uint32_t sup = style_set.load() ? style_set.load() : uint32_t(STYLE_FullKey);
+        if (sup & STYLE_FullKey) return STYLE_FullKey;
+        if (sup & STYLE_JoyDual) return STYLE_JoyDual;
+        if (sup & STYLE_Handheld) return STYLE_Handheld;
+        if (sup & STYLE_JoyLeft) return STYLE_JoyLeft;
+        return STYLE_JoyRight;
+    }
+    static int lifo_index(uint32_t style) {
+        switch (style) { case STYLE_FullKey: return 0; case STYLE_Handheld: return 1; case STYLE_JoyDual: return 2; case STYLE_JoyLeft: return 3; default: return 4; }
+    }
+    void update() {
+        PadState pad = sample();
+        uint32_t style = chosen_style();
+        // the single pad is player 1 (index 0), or the handheld slot (index 8) when only handheld style is supported
+        uint64_t slot = style == STYLE_Handheld ? 8 : 0;
+        uint64_t base = kNpadBase + slot * kNpadStride;
+        uint32_t cur_style = pad.connected ? style : 0, assign = 0;
+        uint8_t hdr0[8]; std::memcpy(hdr0, &cur_style, 4); std::memcpy(hdr0 + 4, &assign, 4);
+        shm->write(base, hdr0, 8);
+        uint64_t lifo = base + kLifoOffset[lifo_index(style)];
         tail = (tail + 1) % 17;
-        count = std::min<uint64_t>(count + 1, 17);
+        if (count < 16) count++;
         sampling++;
-        uint8_t hdr[0x20] = {};
-        uint64_t ts = proc.tick(), bc = 17;
-        std::memcpy(hdr, &ts, 8); std::memcpy(hdr + 8, &bc, 8); std::memcpy(hdr + 16, &tail, 8); std::memcpy(hdr + 24, &count, 8);
         uint8_t e[0x30] = {};
         std::memcpy(e, &sampling, 8); std::memcpy(e + 8, &sampling, 8);
         std::memcpy(e + 16, &pad.buttons, 8);
         std::memcpy(e + 24, &pad.lx, 4); std::memcpy(e + 28, &pad.ly, 4); std::memcpy(e + 32, &pad.rx, 4); std::memcpy(e + 36, &pad.ry, 4);
-        uint32_t attrs = pad.connected ? 3u : 0u;       // bit0 connected, bit1 wired
+        uint32_t attrs = 0;
+        if (pad.connected) attrs = style == STYLE_JoyDual ? (ATTR_Connected | ATTR_LeftConnected | ATTR_RightConnected) : (ATTR_Connected | ATTR_Wired);
         std::memcpy(e + 40, &attrs, 4);
-        uint64_t lifo = base + 0x40;
-        shm->write(lifo + 0x20 + uint64_t(tail) * 0x30, e, sizeof e);
-        shm->write(lifo, hdr, sizeof hdr);
+        shm->write(lifo + 0x20 + tail * 0x30, e, sizeof e);       // entry first, header after: readers see a complete entry
+        uint8_t h[0x20] = {};
+        uint64_t ts = proc.tick(), bc = 17;
+        std::memcpy(h, &ts, 8); std::memcpy(h + 8, &bc, 8); std::memcpy(h + 16, &tail, 8); std::memcpy(h + 24, &count, 8);
+        shm->write(lifo, h, sizeof h);
     }
     Process& proc;
     std::shared_ptr<KSharedMemory> shm;
     std::unique_ptr<HostInput> input;
     std::shared_ptr<KReadableEvent> style_event;
     std::atomic<bool> stop{false}, active{false};
+    std::atomic<uint32_t> style_set{0};
     uint64_t tail = 0, count = 0, sampling = 0;
-    std::mutex mtx;
-    uint32_t style_set = 0;
     uint64_t hold_type = 0, handheld_mode = 0;
     std::thread th;
 };
@@ -115,7 +139,7 @@ public:
     HidState& st;
     Result CreateAppletResource(IpcCall& c) { c.pop<uint64_t>(); c.out_object(std::make_shared<IAppletResource>(proc)); return 0; }
     Result Aruid(IpcCall& c) { c.pop<uint64_t>(); return 0; }
-    Result SetStyle(IpcCall& c) { uint32_t s = c.pop<uint32_t>(); c.pop<uint64_t>(); st.style_set = s; return 0; }
+    Result SetStyle(IpcCall& c) { uint32_t s = c.pop<uint32_t>(); c.pop<uint64_t>(); st.style_set = s; st.style_event->signal(); return 0; }
     Result GetStyle(IpcCall& c) { c.pop<uint64_t>(); c.push<uint32_t>(st.style_set); return 0; }
     Result SetIdTypes(IpcCall& c) { c.pop<uint64_t>(); return 0; }
     Result ActivateNpad(IpcCall& c) { c.pop<uint64_t>(); st.active = true; st.style_event->signal(); return 0; }

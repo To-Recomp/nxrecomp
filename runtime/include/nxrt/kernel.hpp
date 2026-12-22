@@ -239,6 +239,9 @@ struct ThreadExit {};
 struct ProcessExit { int code; };
 
 // ---- process configuration / host callbacks ---------------------------------------------------------------------
+// A scripted controller input: buttons held (and optionally sticks pushed) from `at` for `hold` seconds after start.
+struct ScriptedInput { uint64_t buttons = 0; double at = 0, hold = 0.2; bool has_stick = false; int32_t lx = 0, ly = 0, rx = 0, ry = 0; };
+
 struct ProcessConfig {
     std::string exefs_dir;
     std::string romfs_dir;
@@ -247,6 +250,8 @@ struct ProcessConfig {
     bool log_services = false;
     bool trace_svc = false;
     std::vector<uint64_t> peek;    // guest addresses whose u64 value is printed with every thread dump (debugging)
+    std::vector<ScriptedInput> scripted_input;   // --press / --stick
+    int verify_romfs_reads = 0;    // >0: compare that many romfs reads against the host files (fatal on mismatch)
     int dump_seconds = 0;          // >0: print every thread's wait state every this many seconds
     int watchdog_seconds = 0;      // >0: dump every thread's state when no SVC happened for this long
     std::string name = "game";

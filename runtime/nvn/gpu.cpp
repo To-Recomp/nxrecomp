@@ -95,6 +95,7 @@ struct Gpu::State {
     int sc[16][4]{}; bool sc_set = false;
     float dr[16][2]{};
     RT color_rt[8]; int n_color = 0; RT depth_rt;
+    bool logged_binding[5][16] = {};
     std::shared_ptr<TexPool> tex_pool; std::shared_ptr<SamplerPoolObj> samp_pool;
     bool prim_restart = false; uint32_t restart_index = 0;
     float blend_color[4]{}, point_size = 1, line_width = 1, poly_offset[3]{}, alpha_ref = 0;
@@ -349,6 +350,7 @@ uint64_t Gpu::guest_signature(uint64_t base, uint64_t size) const {
     return any ? (h | 1) : 0;                       // 0 = all sampled bytes are zero: nothing loaded yet
 }
 void Gpu::sync_guest_texture(TextureObj& t) {
+    if (nvn_.cfg.log && t.sig_epoch == ~0ull && (t.host_authoritative || !(t.packaged || t.pool))) { t.sig_epoch = 1; std::fprintf(stderr, "[nvn] sampled texture obj %llu %ux%u fmt 0x%x: %s\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, t.host_authoritative ? "GPU-written" : "no pool storage"); }
     if (t.host_authoritative) return;
     uint64_t base = t.packaged ? t.packaged : (t.pool ? t.pool->addr + uint64_t(t.offset) : 0);
     if (!base) return;
@@ -670,6 +672,7 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 uint32_t tid = uint32_t(h & 0xFFFFF), sid = uint32_t(h >> 20);
                 std::shared_ptr<TextureObj> tex; ViewDesc view;
                 if (s.tex_pool) { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
+                if (nvn_.cfg.log && !s.logged_binding[st][k & 15]) { s.logged_binding[st][k & 15] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
                 if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
                 gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
                 SamplerDesc sd; bool ok = false;
@@ -814,6 +817,7 @@ void Gpu::exec(const Cmd& c) {
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
             if (idx >= 128 || c.u >= 5) die("texture binding %u of stage %u out of range", idx, c.u);
+            if (nvn_.cfg.log && c.v[i] && bind_logs_++ < 60) std::fprintf(stderr, "[nvn] BindTexture stage %u index %u handle 0x%llx%s\n", c.u, idx, (unsigned long long)c.v[i], c.a[1] ? " (separate)" : "");
             s.tex_handle[c.u][idx] = c.v[i];
             if (!c.a[1]) s.samp_handle[c.u][idx] = 0;              // a combined handle carries its sampler; a separate texture keeps the bound sampler
         }

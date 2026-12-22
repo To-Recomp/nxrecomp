@@ -3,6 +3,8 @@
 #include "nxrt/romfs.hpp"
 #include "nxrt/service_list.hpp"
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cinttypes>
 
 namespace fs = std::filesystem;
@@ -31,6 +33,16 @@ public:
         size_t got = img_->read(off, o.p, size_t(len));
         if (proc.cfg.log_services) proc.log("fs", "storage read off=0x%llx len=0x%llx -> %zu (%s)", (unsigned long long)off, (unsigned long long)len, got, img_->describe(off).c_str());
         if (got < len) std::memset(o.p + got, 0, size_t(len) - got);
+        if (proc.cfg.verify_romfs_reads > 0) {
+            // check a deterministic pseudo-random subset of reads (every 7th..13th) until the budget is used up
+            static std::atomic<int> left{0}, seq{0}; static std::once_flag once;
+            std::call_once(once, [&] { left = proc.cfg.verify_romfs_reads; });
+            if (left > 0 && (++seq % 7) == 0 && left-- > 0) {
+                std::string bad = img_->verify(off, o.p, size_t(len));
+                if (!bad.empty()) proc.fatal("romfs read self-check FAILED at off=0x%llx len=0x%llx: %s", (unsigned long long)off, (unsigned long long)len, bad.c_str());
+                proc.log("fs", "verified read off=0x%llx len=0x%llx against the host files (%d left)", (unsigned long long)off, (unsigned long long)len, left.load());
+            }
+        }
         return 0;
     }
     Result Nop(IpcCall&) { return 0; }

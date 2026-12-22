@@ -1,6 +1,7 @@
 #include "nxrt/romfs.hpp"
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 
 namespace fs = std::filesystem;
 
@@ -126,6 +127,24 @@ std::string RomFsImage::describe(uint64_t off) const {
     for (const auto& f : files_)
         if (rel >= f.off && rel < f.off + ((f.size + 0xF) & ~uint64_t(0xF))) return f.path.filename().string() + "+0x" + [&] { char b[32]; std::snprintf(b, sizeof b, "%llx", (unsigned long long)(rel - f.off)); return std::string(b); }();
     return "past end";
+}
+
+std::string RomFsImage::verify(uint64_t off, const void* data, size_t n) const {
+    if (off + n <= data_off_) return {};
+    const uint8_t* d = static_cast<const uint8_t*>(data);
+    uint64_t lo = off > data_off_ ? off - data_off_ : 0, hi = off + n - data_off_;
+    for (const auto& f : files_) {
+        uint64_t fs_ = f.off, fe = f.off + f.size;
+        uint64_t a = std::max(lo, fs_), b = std::min(hi, fe);
+        if (a >= b) continue;
+        std::ifstream in(f.path, std::ios::binary);
+        std::vector<char> ref(size_t(b - a));
+        in.seekg(std::streamoff(a - fs_));
+        in.read(ref.data(), std::streamsize(ref.size()));
+        const uint8_t* got = d + (data_off_ + a - off);
+        if (std::memcmp(ref.data(), got, ref.size()) != 0) return f.path.filename().string() + " differs in [0x" + std::to_string(a - fs_) + ", +" + std::to_string(b - a) + ")";
+    }
+    return {};
 }
 
 RomFsImage::~RomFsImage() { if (cur_) std::fclose(cur_); }

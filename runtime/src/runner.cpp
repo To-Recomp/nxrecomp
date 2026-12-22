@@ -1,5 +1,6 @@
 #include "nxrt/runner.hpp"
 #include "nxrt/nvn.hpp"
+#include <cctype>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -29,9 +30,20 @@ const char* runner_usage() {
            "  --trace-svc      print every supervisor call on entry and its result on return\n"
            "  --watchdog <s>   dump every thread's wait state when no supervisor call happened for <s> seconds\n"
            "  --dump-threads <s> print every thread's wait state every <s> seconds\n"
+           "  --press <BTN> <sec> <hold>   hold a pad button from <sec> seconds for <hold> seconds (repeatable; A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK)\n"
+           "  --stick <lx> <ly> <sec> <hold> push the left stick (-1..1) in the same way (repeatable)\n"
+           "  --verify-romfs-reads <n>  compare n sampled romfs reads with the host files, abort on mismatch\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
            "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
            "  --log-nvn        trace the NVN loader and device calls\n";
+}
+
+static bool button_bit(const std::string& n, uint64_t& bit) {
+    static const struct { const char* n; uint64_t b; } t[] = {{"A", NPAD_A}, {"B", NPAD_B}, {"X", NPAD_X}, {"Y", NPAD_Y}, {"L", NPAD_L}, {"R", NPAD_R}, {"ZL", NPAD_ZL}, {"ZR", NPAD_ZR},
+        {"PLUS", NPAD_Plus}, {"MINUS", NPAD_Minus}, {"UP", NPAD_Up}, {"DOWN", NPAD_Down}, {"LEFT", NPAD_Left}, {"RIGHT", NPAD_Right}, {"LSTICK", NPAD_StickL}, {"RSTICK", NPAD_StickR}};
+    std::string u; for (char c : n) u.push_back(char(std::toupper((unsigned char)c)));
+    for (auto& e : t) if (u == e.n) { bit = e.b; return true; }
+    return false;
 }
 
 static int language_index(const std::string& v, std::string& err) {
@@ -56,6 +68,21 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--log-nvn") o.cfg.log_nvn = true;
         else if (a == "--dump-threads") { std::string v; if (!val(v)) return false; o.cfg.dump_seconds = std::atoi(v.c_str()); }
         else if (a == "--peek") { std::string v; if (!val(v)) return false; o.cfg.peek.push_back(std::strtoull(v.c_str(), nullptr, 16)); }
+        else if (a == "--press") {
+            if (i + 3 >= argc) { err = "--press needs BUTTON SEC HOLD"; return false; }
+            ScriptedInput si; std::string b = argv[++i];
+            if (!button_bit(b, si.buttons)) { err = "unknown button '" + b + "' (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK)"; return false; }
+            si.at = std::atof(argv[++i]); si.hold = std::atof(argv[++i]);
+            o.cfg.scripted_input.push_back(si);
+        }
+        else if (a == "--stick") {
+            if (i + 4 >= argc) { err = "--stick needs LX LY SEC HOLD (-1.0 .. 1.0)"; return false; }
+            ScriptedInput si; si.has_stick = true;
+            si.lx = int(std::atof(argv[++i]) * 32767); si.ly = int(std::atof(argv[++i]) * 32767);
+            si.at = std::atof(argv[++i]); si.hold = std::atof(argv[++i]);
+            o.cfg.scripted_input.push_back(si);
+        }
+        else if (a == "--verify-romfs-reads") { std::string v; if (!val(v)) return false; o.cfg.verify_romfs_reads = std::atoi(v.c_str()); }
         else if (a == "--headless") o.cfg.headless = true;
         else if (a == "--log-services") o.cfg.log_services = true;
         else if (a == "--trace-svc") o.cfg.trace_svc = true;

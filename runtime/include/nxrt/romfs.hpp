@@ -29,6 +29,9 @@ public:
     size_t read(uint64_t offset, void* dst, size_t n);
     // Name of the file (or 'metadata') containing the image offset, for diagnostics.
     std::string describe(uint64_t offset) const;
+    // Compare bytes returned for [offset, offset+n) with the host files (fresh stream per file, independent of read()).
+    // Returns an empty string when every file byte matches (metadata and padding are not compared), else a description.
+    std::string verify(uint64_t offset, const void* data, size_t n) const;
     size_t file_count() const { return files_.size(); }
     static uint32_t table_size(uint32_t entries);   // number of hash buckets for `entries` entries
     static uint32_t hash(uint32_t parent, const char* name, size_t len);

@@ -117,6 +117,13 @@ static void test_romfs(const fs::path& dir) {
     // a read straddling metadata and data
     std::string straddle(0x40, 0);
     CHECK_EQ(img.read(r.data_off - 0x20, straddle.data(), 0x40), 0x40u);
+    // verify(): bytes read through the image match the files; a corrupted byte is reported
+    std::vector<uint8_t> all(size_t(img.size()));
+    CHECK_EQ(img.read(0, all.data(), all.size()), all.size());
+    CHECK_EQ(img.verify(0, all.data(), all.size()), std::string());
+    uint64_t fbpos = r.data_off + r.u64(r.fm_off + fb + 8) + 500;
+    all[size_t(fbpos)] ^= 0x55;
+    CHECK(img.verify(0, all.data(), all.size()).find("b.bin") != std::string::npos);
     RomFsImage bad; CHECK(!bad.build(dir / "nope", err));
 }
 
