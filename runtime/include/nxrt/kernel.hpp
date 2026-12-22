@@ -245,6 +245,8 @@ struct ProcessConfig {
     bool log_services = false;
     bool trace_svc = false;
     std::string name = "game";
+    int language = 1;              // nn::settings language index (1 = en-US)
+    int region = 1;                // 0 Japan, 1 USA, 2 Europe
 };
 
 class Process {
@@ -298,6 +300,14 @@ public:
     std::map<std::string, Factory> services;
     std::map<std::string, std::shared_ptr<KServerPort>> guest_ports;   // ManageNamedPort registrations
 
+    // Per-process state owned by services (applet state, hid shared memory...): created on first use.
+    template <class T> T& ext(const char* key) {
+        std::lock_guard<std::mutex> lk(ext_mtx_);
+        auto& e = ext_[key];
+        if (!e) e = std::make_shared<T>(*this);
+        return *static_cast<T*>(e.get());
+    }
+
     // memory bookkeeping
     uint64_t heap_size = 0;
     uint64_t entry_pc = 0;
@@ -350,6 +360,8 @@ private:
     std::vector<KThread*> condvar_, mutex_waiters_, arb_waiters_;
     uint64_t rng_state_ = 0x9E3779B97F4A7C15ull;
     uint32_t res_limit_handle_ = 0;
+    std::mutex ext_mtx_;
+    std::map<std::string, std::shared_ptr<void>> ext_;
 };
 
 // Convenience: guest thread behind a Ctx (set by the run-time for every guest thread).

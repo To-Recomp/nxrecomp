@@ -54,3 +54,72 @@ struct Fix {
 };
 
 } // namespace nxt
+
+#include "nxrt/services.hpp"
+namespace nxt {
+
+// Direct IPC caller for an HLE session (no guest code involved): builds a CMIF request with A/B
+// descriptors in the test thread's TLS buffer, runs the session dispatcher and decodes the response.
+struct Rpc {
+    Fix& f; std::shared_ptr<HleConn> conn;
+    struct Buf { uint64_t addr, size; };
+    struct Out {
+        Result r = 0;                         // SFCO result
+        std::vector<uint8_t> data;            // up to 0x60 bytes of response payload after SFCO
+        std::vector<uint32_t> moved, copied;
+    };
+    Rpc(Fix& f_, std::shared_ptr<Interface> root) : f(f_), conn(std::make_shared<HleConn>()) { conn->objects.push_back(std::move(root)); }
+    Rpc(Fix& f_, uint32_t session_handle) : f(f_), conn(f_.p->handles.get_as<KClientSession>(session_handle)->hle) {}
+
+    Out call(uint32_t cmd, std::vector<uint8_t> payload = {}, std::vector<Buf> a = {}, std::vector<Buf> b = {}, std::vector<uint32_t> copy = {}, bool pid = false) {
+        uint64_t t = f.tmain->tls;
+        uint8_t* m = f.p->mem.host(t);
+        std::memset(m, 0, 0x100);
+        auto w32 = [&](size_t o, uint32_t v) { std::memcpy(m + o, &v, 4); };
+        size_t pos = 8;
+        uint32_t w1 = 0;
+        if (pid || !copy.empty()) {
+            w1 |= 1u << 31;
+            w32(pos, (pid ? 1u : 0u) | (uint32_t(copy.size()) << 1)); pos += 4;
+            if (pid) pos += 8;
+            for (uint32_t h : copy) { w32(pos, h); pos += 4; }
+        }
+        auto map = [&](const Buf& d) {
+            w32(pos, uint32_t(d.size)); w32(pos + 4, uint32_t(d.addr));
+            w32(pos + 8, uint32_t((d.addr >> 32) & 0xF) << 28 | uint32_t((d.addr >> 36) & 7) << 2 | uint32_t((d.size >> 32) & 0xF) << 24);
+            pos += 12;
+        };
+        for (auto& d : a) map(d);
+        for (auto& d : b) map(d);
+        size_t pad0 = (16 - ((t + pos) & 15)) & 15;
+        size_t rawbytes = 16 + payload.size();
+        w1 |= uint32_t((pad0 + ((rawbytes + 3) & ~size_t(3)) + 0) / 4);
+        w32(0, 4 | (uint32_t(a.size()) << 20) | (uint32_t(b.size()) << 24));
+        w32(4, w1);
+        pos += pad0;
+        w32(pos, 0x49434653); w32(pos + 8, cmd);
+        std::memcpy(m + pos + 16, payload.data(), payload.size());
+        Result k = hle_session_request(*f.p, *f.tmain, conn, t, 0x100);
+        Out o;
+        CHECK_EQ(k, 0u);
+        uint32_t rw1; std::memcpy(&rw1, m + 4, 4);
+        size_t rp = 8;
+        if (rw1 >> 31) {
+            uint32_t hd; std::memcpy(&hd, m + 8, 4); rp += 4;
+            for (uint32_t i = 0; i < ((hd >> 1) & 15); i++) { uint32_t h; std::memcpy(&h, m + rp, 4); rp += 4; o.copied.push_back(h); }
+            for (uint32_t i = 0; i < ((hd >> 5) & 15); i++) { uint32_t h; std::memcpy(&h, m + rp, 4); rp += 4; o.moved.push_back(h); }
+        }
+        rp += (16 - ((t + rp) & 15)) & 15;
+        uint32_t magic; std::memcpy(&magic, m + rp, 4);
+        CHECK_EQ(magic, 0x4F434653u);
+        std::memcpy(&o.r, m + rp + 8, 4);
+        size_t n = std::min<size_t>(0x60, 0x100 - rp - 16);
+        o.data.assign(m + rp + 16, m + rp + 16 + n);
+        return o;
+    }
+    template <class T> static T get(const Out& o, size_t off = 0) { T v; std::memcpy(&v, o.data.data() + off, sizeof(T)); return v; }
+};
+template <class T> std::vector<uint8_t> bytes_of(const T& v) { std::vector<uint8_t> b(sizeof(T)); std::memcpy(b.data(), &v, sizeof(T)); return b; }
+inline void append(std::vector<uint8_t>& v, const void* d, size_t n) { v.insert(v.end(), static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n); }
+
+} // namespace nxt

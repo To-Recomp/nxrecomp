@@ -1,0 +1,315 @@
+// Small system services: lm (guest logger), set, apm, time:u, pctl, acc:u0, csrng.
+#include "nxrt/service_list.hpp"
+#include <chrono>
+#include <cinttypes>
+#include <ctime>
+#include <random>
+
+namespace nxrt {
+
+namespace {
+
+// ---------------------------------------------------------------- lm -------------------------------------------------
+class ILogger : public Interface {
+public:
+    explicit ILogger(Process& p) : Interface(p, "nn::lm::ILogger") {
+        cmd(0, "Log", &ILogger::Log);
+        cmd(1, "SetDestination", &ILogger::SetDestination);
+    }
+    // LogPacketHeader: u64 pid, u64 tid, u8 flags (1 head, 2 tail), u8 pad, u8 severity, u8 verbosity, u32 payload size;
+    // payload: TLV chunks {u8 type, u8 size, bytes}: 2 message, 3 line, 4 file, 5 function, 6 module, 7 thread, 10 program name
+    Result Log(IpcCall& c) {
+        BufRef b = c.in_buf(0);
+        if (!b || b.size < 0x18) return 0;
+        uint8_t flags = b.p[16], sev = b.p[18];
+        uint32_t psz; std::memcpy(&psz, b.p + 20, 4);
+        if (0x18ull + psz > b.size) psz = uint32_t(b.size - 0x18);
+        const uint8_t* d = b.p + 0x18;
+        for (uint32_t i = 0; i + 2 <= psz;) {
+            uint8_t type = d[i], sz = d[i + 1];
+            if (i + 2 + sz > psz) break;
+            std::string s(reinterpret_cast<const char*>(d + i + 2), sz);
+            switch (type) {
+            case 2: msg_ += s; break;
+            case 3: if (sz == 4) std::memcpy(&line_, d + i + 2, 4); break;
+            case 4: file_ = s; break;
+            case 6: module_ = s; break;
+            case 7: thread_ = s; break;
+            default: break;
+            }
+            i += 2 + sz;
+        }
+        if (flags & 2) {
+            static const char* sevs[] = {"trace", "info", "warn", "error", "fatal"};
+            while (!msg_.empty() && (msg_.back() == '\n' || msg_.back() == '\r')) msg_.pop_back();
+            proc.log("guest-log", "%s %s%s%s: %s", sev < 5 ? sevs[sev] : "?", module_.c_str(), file_.empty() ? "" : " ", file_.c_str(), msg_.c_str());
+            msg_.clear(); file_.clear(); module_.clear(); thread_.clear(); line_ = 0;
+        }
+        return 0;
+    }
+    Result SetDestination(IpcCall& c) { c.pop<uint32_t>(); return 0; }
+private:
+    std::string msg_, file_, module_, thread_; uint32_t line_ = 0;
+};
+class ILogService : public Interface {
+public:
+    explicit ILogService(Process& p) : Interface(p, "lm") { cmd(0, "OpenLogger", &ILogService::OpenLogger); }
+    Result OpenLogger(IpcCall& c) { c.out_object(std::make_shared<ILogger>(proc)); return 0; }
+};
+
+// ---------------------------------------------------------------- set -------------------------------------------------
+const char* kLangCodes[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW", "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+constexpr int kNumLang = 18;
+uint64_t lang_code(int i) { uint64_t v = 0; std::memcpy(&v, kLangCodes[i], std::strlen(kLangCodes[i])); return v; }
+
+class ISet : public Interface {
+public:
+    explicit ISet(Process& p) : Interface(p, "set") {
+        cmd(0, "GetLanguageCode", &ISet::GetLanguageCode);
+        cmd(1, "GetAvailableLanguageCodes", &ISet::GetAvailable);
+        cmd(2, "MakeLanguageCode", &ISet::MakeLanguageCode);
+        cmd(3, "GetAvailableLanguageCodeCount", &ISet::GetCount);
+        cmd(4, "GetRegionCode", &ISet::GetRegionCode);
+        cmd(5, "GetAvailableLanguageCodes2", &ISet::GetAvailable);
+        cmd(6, "GetAvailableLanguageCodeCount2", &ISet::GetCount);
+    }
+    Result GetLanguageCode(IpcCall& c) { c.push<uint64_t>(lang_code(proc.cfg.language)); return 0; }
+    Result GetAvailable(IpcCall& c) {
+        BufRef o = c.out_buf(0);
+        int n = o ? int(std::min<uint64_t>(o.size / 8, kNumLang)) : 0;
+        for (int i = 0; i < n; i++) { uint64_t v = lang_code(i); std::memcpy(o.p + 8 * i, &v, 8); }
+        c.push<int32_t>(n);
+        return 0;
+    }
+    Result MakeLanguageCode(IpcCall& c) { int32_t i = c.pop<int32_t>(); if (i < 0 || i >= kNumLang) return 0x1A0E; c.push<uint64_t>(lang_code(i)); return 0; }
+    Result GetCount(IpcCall& c) { c.push<int32_t>(kNumLang); return 0; }
+    Result GetRegionCode(IpcCall& c) { c.push<int32_t>(proc.cfg.region); return 0; }
+};
+
+// ---------------------------------------------------------------- apm -------------------------------------------------
+class IApmSession : public Interface {
+public:
+    explicit IApmSession(Process& p) : Interface(p, "nn::apm::ISession") {
+        cmd(0, "SetPerformanceConfiguration", &IApmSession::Set);
+        cmd(1, "GetPerformanceConfiguration", &IApmSession::Get);
+        cmd(2, "SetCpuOverclockEnabled", &IApmSession::Overclock);
+    }
+    Result Set(IpcCall& c) { uint32_t mode = c.pop<uint32_t>(), cfg = c.pop<uint32_t>(); if (mode < 2) conf_[mode] = cfg; return 0; }
+    Result Get(IpcCall& c) { uint32_t mode = c.pop<uint32_t>(); c.push<uint32_t>(mode < 2 ? conf_[mode] : 0); return 0; }
+    Result Overclock(IpcCall& c) { c.pop<uint8_t>(); return 0; }
+private:
+    uint32_t conf_[2] = {0x00010000, 0x00010000};
+};
+class IApmManager : public Interface {
+public:
+    explicit IApmManager(Process& p) : Interface(p, "apm") {
+        cmd(0, "OpenSession", &IApmManager::OpenSession);
+        cmd(1, "GetPerformanceMode", &IApmManager::GetPerformanceMode);
+        cmd(6, "IsCpuOverclockEnabled", &IApmManager::IsOverclock);
+    }
+    Result OpenSession(IpcCall& c) { c.out_object(std::make_shared<IApmSession>(proc)); return 0; }
+    Result GetPerformanceMode(IpcCall& c) { c.push<uint32_t>(0); return 0; }   // 0: normal (handheld clocks)
+    Result IsOverclock(IpcCall& c) { c.push<uint8_t>(0); return 0; }
+};
+
+// ---------------------------------------------------------------- time -------------------------------------------------
+struct Civil { int64_t y; unsigned m, d; };
+Civil civil_from_days(int64_t z) {      // Howard Hinnant's days_from_civil inverse (proleptic Gregorian)
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = unsigned(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = int64_t(yoe) + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1;
+    unsigned m = mp < 10 ? mp + 3 : mp - 9;
+    return Civil{y + (m <= 2), m, d};
+}
+int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = unsigned(y - era * 400);
+    unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + int64_t(doe) - 719468;
+}
+int64_t posix_now() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+
+class ISystemClock : public Interface {
+public:
+    explicit ISystemClock(Process& p) : Interface(p, "nn::timesrv::ISystemClock") {
+        cmd(0, "GetCurrentTime", &ISystemClock::GetCurrentTime);
+        cmd(2, "GetSystemClockContext", &ISystemClock::GetContext);
+    }
+    Result GetCurrentTime(IpcCall& c) { c.push<int64_t>(posix_now()); return 0; }
+    Result GetContext(IpcCall& c) {
+        uint8_t ctx[0x20] = {};
+        int64_t tp = int64_t(proc.ns_since_start() / 1000000000ull) + 100000;
+        std::memcpy(ctx + 8, &tp, 8);
+        ctx[0x10] = 0x5A;           // clock source id: any stable value
+        c.push_bytes(ctx, sizeof ctx);
+        return 0;
+    }
+};
+class ISteadyClock : public Interface {
+public:
+    explicit ISteadyClock(Process& p) : Interface(p, "nn::timesrv::ISteadyClock") { cmd(0, "GetCurrentTimePoint", &ISteadyClock::GetCurrentTimePoint); }
+    Result GetCurrentTimePoint(IpcCall& c) {
+        uint8_t tp[0x18] = {};
+        int64_t t = int64_t(proc.ns_since_start() / 1000000000ull) + 100000;
+        std::memcpy(tp, &t, 8);
+        tp[8] = 0x5A;
+        c.push_bytes(tp, sizeof tp);
+        return 0;
+    }
+};
+class ITimeZoneService : public Interface {
+public:
+    explicit ITimeZoneService(Process& p) : Interface(p, "nn::timesrv::ITimeZoneService") {
+        cmd(0, "GetDeviceLocationName", &ITimeZoneService::GetName);
+        cmd(4, "LoadTimeZoneRule", &ITimeZoneService::LoadRule);
+        cmd(100, "ToCalendarTime", &ITimeZoneService::ToCalendarTime);
+        cmd(101, "ToCalendarTimeWithMyRule", &ITimeZoneService::ToCalendarTimeWithMyRule);
+        cmd(201, "ToPosixTime", &ITimeZoneService::ToPosixTime);
+        cmd(202, "ToPosixTimeWithMyRule", &ITimeZoneService::ToPosixTime);
+    }
+    // The run-time always runs in UTC; the rule blob is opaque to the guest, the conversions live here.
+    Result GetName(IpcCall& c) { char n[0x24] = "UTC"; c.push_bytes(n, sizeof n); return 0; }
+    Result LoadRule(IpcCall& c) { BufRef o = c.out_buf(0); if (o) std::memset(o.p, 0, o.size); return 0; }
+    Result ToCalendarTime(IpcCall& c) { return conv(c); }
+    Result ToCalendarTimeWithMyRule(IpcCall& c) { return conv(c); }
+    Result conv(IpcCall& c) {
+        int64_t t = c.pop<int64_t>();
+        int64_t days = t >= 0 ? t / 86400 : -((-t + 86399) / 86400);
+        int64_t sod = t - days * 86400;
+        Civil cv = civil_from_days(days);
+        uint16_t year = uint16_t(cv.y);
+        uint8_t cal[8] = {uint8_t(year & 0xFF), uint8_t(year >> 8), uint8_t(cv.m), uint8_t(cv.d), uint8_t(sod / 3600), uint8_t(sod / 60 % 60), uint8_t(sod % 60), 0};
+        uint32_t wday = uint32_t(((days % 7) + 11) % 7);           // 1970-01-01 was a Thursday (4)
+        uint32_t yday = uint32_t(days - days_from_civil(cv.y, 1, 1));
+        uint8_t add[0x18] = {};
+        std::memcpy(add, &wday, 4); std::memcpy(add + 4, &yday, 4);
+        std::memcpy(add + 8, "UTC", 4);
+        c.push_bytes(cal, 8); c.push_bytes(add, 0x18);
+        return 0;
+    }
+    Result ToPosixTime(IpcCall& c) {      // in: CalendarTime (8), out: count + times
+        uint8_t cal[8]; for (auto& b : cal) b = c.pop<uint8_t>();
+        int64_t y = cal[0] | (cal[1] << 8);
+        int64_t t = days_from_civil(y, cal[2], cal[3]) * 86400 + cal[4] * 3600 + cal[5] * 60 + cal[6];
+        BufRef o = c.out_buf(0);
+        if (o && o.size >= 8) std::memcpy(o.p, &t, 8);
+        c.push<int32_t>(1);
+        return 0;
+    }
+};
+class ITimeManager : public Interface {
+public:
+    explicit ITimeManager(Process& p, const char* nm) : Interface(p, nm) {
+        cmd(0, "GetStandardUserSystemClock", &ITimeManager::UserClock);
+        cmd(1, "GetStandardNetworkSystemClock", &ITimeManager::UserClock);
+        cmd(2, "GetStandardSteadyClock", &ITimeManager::Steady);
+        cmd(3, "GetTimeZoneService", &ITimeManager::Zone);
+        cmd(4, "GetStandardLocalSystemClock", &ITimeManager::UserClock);
+    }
+    Result UserClock(IpcCall& c) { c.out_object(std::make_shared<ISystemClock>(proc)); return 0; }
+    Result Steady(IpcCall& c) { c.out_object(std::make_shared<ISteadyClock>(proc)); return 0; }
+    Result Zone(IpcCall& c) { c.out_object(std::make_shared<ITimeZoneService>(proc)); return 0; }
+};
+
+// ---------------------------------------------------------------- pctl -------------------------------------------------
+class IParentalControlService : public Interface {
+public:
+    explicit IParentalControlService(Process& p) : Interface(p, "nn::pctl::IParentalControlService") {
+        cmd(1, "Initialize", &IParentalControlService::Nop);
+        cmd(1031, "IsRestrictionEnabled", &IParentalControlService::False);
+        cmd(1032, "GetFreeCommunicationApplicationListCount", &IParentalControlService::Zero);
+    }
+    Result Nop(IpcCall&) { return 0; }
+    Result False(IpcCall& c) { c.push<uint8_t>(0); return 0; }
+    Result Zero(IpcCall& c) { c.push<int32_t>(0); return 0; }
+};
+class IParentalControlFactory : public Interface {
+public:
+    explicit IParentalControlFactory(Process& p) : Interface(p, "pctl") {
+        cmd(0, "CreateService", &IParentalControlFactory::Create);
+        cmd(1, "CreateServiceWithoutInitialize", &IParentalControlFactory::Create);
+    }
+    Result Create(IpcCall& c) { c.out_object(std::make_shared<IParentalControlService>(proc)); return 0; }
+};
+
+// ---------------------------------------------------------------- acc -------------------------------------------------
+constexpr uint8_t kUserId[16] = {0x01, 0, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0};
+class IProfile : public Interface {
+public:
+    explicit IProfile(Process& p) : Interface(p, "nn::account::IProfile") {
+        cmd(1, "GetBase", &IProfile::GetBase);
+        cmd(10, "GetImageSize", &IProfile::GetImageSize);
+    }
+    Result GetBase(IpcCall& c) {          // ProfileBase: uid(16), last edit timestamp (u64), nickname[0x20]
+        uint8_t b[0x38] = {};
+        std::memcpy(b, kUserId, 16);
+        std::memcpy(b + 0x18, "Player", 6);
+        c.push_bytes(b, sizeof b);
+        return 0;
+    }
+    Result GetImageSize(IpcCall& c) { c.push<uint32_t>(0); return 0; }
+};
+class IManagerForApplication : public Interface {
+public:
+    explicit IManagerForApplication(Process& p) : Interface(p, "nn::account::baas::IManagerForApplication") {
+        cmd(0, "CheckAvailability", &IManagerForApplication::Nop);
+        cmd(1, "GetAccountId", &IManagerForApplication::GetAccountId);
+    }
+    Result Nop(IpcCall&) { return 0; }
+    Result GetAccountId(IpcCall& c) { c.push<uint64_t>(0x0123456789ABCDEFull); return 0; }
+};
+class IAccountService : public Interface {
+public:
+    explicit IAccountService(Process& p) : Interface(p, "acc:u0") {
+        cmd(0, "GetUserCount", &IAccountService::GetUserCount);
+        cmd(1, "GetUserExistence", &IAccountService::GetUserExistence);
+        cmd(2, "ListAllUsers", &IAccountService::List);
+        cmd(3, "ListOpenUsers", &IAccountService::List);
+        cmd(4, "GetLastOpenedUser", &IAccountService::GetLast);
+        cmd(5, "GetProfile", &IAccountService::GetProfile);
+        cmd(100, "InitializeApplicationInfo", &IAccountService::Nop);
+        cmd(101, "GetBaasAccountManagerForApplication", &IAccountService::GetBaas);
+    }
+    Result GetUserCount(IpcCall& c) { c.push<int32_t>(1); return 0; }
+    Result GetUserExistence(IpcCall& c) { c.push<uint8_t>(1); return 0; }
+    Result List(IpcCall& c) { BufRef o = c.out_buf(0); if (o && o.size >= 16) { std::memset(o.p, 0, o.size); std::memcpy(o.p, kUserId, 16); } return 0; }
+    Result GetLast(IpcCall& c) { c.push_bytes(kUserId, 16); return 0; }
+    Result GetProfile(IpcCall& c) { c.out_object(std::make_shared<IProfile>(proc)); return 0; }
+    Result Nop(IpcCall&) { return 0; }
+    Result GetBaas(IpcCall& c) { c.out_object(std::make_shared<IManagerForApplication>(proc)); return 0; }
+};
+
+// ---------------------------------------------------------------- csrng -------------------------------------------------
+class ICsrng : public Interface {
+public:
+    explicit ICsrng(Process& p) : Interface(p, "csrng") { cmd(0, "GenerateRandomBytes", &ICsrng::Gen); }
+    Result Gen(IpcCall& c) {
+        BufRef o = c.out_buf(0);
+        static std::random_device rd;
+        std::mt19937_64 g(rd());
+        for (uint64_t i = 0; o && i < o.size; i++) o.p[i] = uint8_t(g());
+        return 0;
+    }
+};
+
+} // namespace
+
+void register_system_services(Process& p) {
+    p.services["lm"] = [](Process& pr) { return std::make_shared<ILogService>(pr); };
+    p.services["set"] = [](Process& pr) { return std::make_shared<ISet>(pr); };
+    p.services["apm"] = [](Process& pr) { return std::make_shared<IApmManager>(pr); };
+    p.services["time:u"] = [](Process& pr) { return std::make_shared<ITimeManager>(pr, "time:u"); };
+    p.services["time:s"] = [](Process& pr) { return std::make_shared<ITimeManager>(pr, "time:s"); };
+    p.services["pctl"] = [](Process& pr) { return std::make_shared<IParentalControlFactory>(pr); };
+    p.services["acc:u0"] = [](Process& pr) { return std::make_shared<IAccountService>(pr); };
+    p.services["csrng"] = [](Process& pr) { return std::make_shared<ICsrng>(pr); };
+}
+
+} // namespace nxrt
