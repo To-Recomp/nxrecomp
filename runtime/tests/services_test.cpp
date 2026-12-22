@@ -331,6 +331,22 @@ void test_sm() {
     CHECK_EQ(g.r, 0u); CHECK_EQ(g.moved.size(), 1u);
     Rpc set(s, g.moved[0]);
     CHECK_EQ(Rpc::get<int32_t>(set.call(4)), 1);
+    // TIPC flavour (type = 16 + command): Initialize with a pid, then GetService("set") returning a move handle
+    auto w32 = [&](uint8_t* m, size_t o, uint32_t v) { std::memcpy(m + o, &v, 4); };
+    auto r32 = [&](const uint8_t* m, size_t o) { uint32_t v; std::memcpy(&v, m + o, 4); return v; };
+    auto sm2 = std::make_shared<HleConn>(); sm2->objects.push_back(s.p->named_ports.at("sm:")(*s.p));
+    uint64_t t = s.tmain->tls; uint8_t* m = s.p->mem.host(t);
+    std::memset(m, 0, 0x100);
+    w32(m, 0, 16); w32(m, 4, (1u << 31) | 0); w32(m, 8, 1);       // type 16, pid descriptor, no raw data
+    CHECK_EQ(hle_session_request(*s.p, *s.tmain, sm2, t, 0x100), 0u);
+    CHECK_EQ(r32(m, 0), 16u); CHECK_EQ(r32(m, 4), 1u); CHECK_EQ(r32(m, 8), 0u);          // result 0
+    std::memset(m, 0, 0x100);
+    w32(m, 0, 17); w32(m, 4, 2); std::memcpy(m + 8, "set", 3);
+    CHECK_EQ(hle_session_request(*s.p, *s.tmain, sm2, t, 0x100), 0u);
+    CHECK_EQ(r32(m, 0), 17u); CHECK_EQ(r32(m, 4), 0x80000001u); CHECK_EQ(r32(m, 8), 0x20u);
+    uint32_t h = r32(m, 12); CHECK_EQ(r32(m, 16), 0u);
+    Rpc set2(s, h);
+    CHECK_EQ(Rpc::get<int32_t>(set2.call(4)), 1);
 }
 
 } // namespace

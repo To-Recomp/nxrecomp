@@ -81,6 +81,30 @@ Result hle_session_request(Process& p, KThread& t, std::shared_ptr<HleConn>& con
     std::vector<uint8_t> in(p.mem.host(buf), p.mem.host(buf) + size);
     if (!ipc_parse(in.data(), in.size(), buf, m, err)) p.fatal("malformed IPC request: %s", err.c_str());
     IpcResponse resp;
+    if (m.type >= kTipcFirstType) {                // TIPC request: raw data = arguments, command id = type - 16
+        CmifRequest treq;
+        treq.cmd_id = m.type - kTipcFirstType;
+        treq.payload = m.raw;
+        std::shared_ptr<Interface> tobj;
+        { std::lock_guard<std::mutex> lk(conn.mtx); tobj = conn.objects[0]; }
+        IpcCall call(p, t, conn, *tobj, m, treq);
+        Result r = tobj->dispatch(call);
+        IpcResponse tr;
+        if (r == rc::Success) {
+            tr = call.resp;
+            tr.raw = call.out;
+            for (auto& o : call.out_objects) {
+                uint32_t h = p.handles.add(new_client_for(p, o));
+                if (!h) p.fatal("out of handles returning a session object from %s", tobj->name());
+                tr.move_handles.push_back(h);
+            }
+        }
+        std::vector<uint8_t> tmp(size);
+        size_t n = ipc_encode_tipc_response(tr, m.type, r, tmp.data(), tmp.size());
+        if (!n) p.fatal("TIPC response does not fit the message buffer");
+        std::memcpy(p.mem.host(buf), tmp.data(), n);
+        return rc::Success;
+    }
     bool control = m.type == IPC_Control || m.type == IPC_ControlWithContext;
     if (m.type != IPC_Request && m.type != IPC_RequestWithContext && !control)
         p.fatal("unsupported IPC message type %u (only CMIF request/control are implemented)", m.type);

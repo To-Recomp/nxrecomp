@@ -67,6 +67,12 @@ struct CmifRequest {
 // Decode the raw section of a request. `domain` selects the domain framing.
 bool cmif_parse_request(const IpcMessage& m, bool domain, CmifRequest& out, std::string& err);
 
+// TIPC (types >= 16, command id = type - 16, used by sm: since firmware 12): no SFCI/SFCO headers and no
+// alignment padding; the request raw data is the plain argument block, the response raw data is the
+// u32 result followed by the output block. The response keeps the request's type.
+constexpr uint32_t kTipcFirstType = 16;
+size_t ipc_encode_tipc_response(const IpcResponse& r, uint32_t type, uint32_t result, uint8_t* out, size_t cap);
+
 // Build a CMIF response raw section: [domain out header] SFCO{result} payload [out object ids].
 void cmif_build_response(IpcResponse& r, bool domain, uint32_t result, const std::vector<uint8_t>& payload,
                          const std::vector<uint32_t>& out_object_ids);

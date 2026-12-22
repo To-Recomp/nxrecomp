@@ -145,7 +145,27 @@ static void test_domain() {
     CHECK_EQ(get32(r.raw, 36), 4u); CHECK_EQ(get32(r.raw, 40), 9u);
 }
 
+static void test_tipc_response() {
+    IpcResponse r; r.move_handles = {0x99}; r.raw = {0x34, 0x12, 0, 0};
+    std::vector<uint8_t> out(0x100);
+    size_t n = ipc_encode_tipc_response(r, 17, 0, out.data(), out.size());
+    // header 8 + handle descriptor 4 + handle 4 + result 4 + payload 4 = 24; type kept, 2 data words
+    CHECK_EQ(n, 24u); out.resize(n);
+    CHECK_EQ(get32(out, 0), 17u); CHECK_EQ(get32(out, 4), 0x80000002u);
+    CHECK_EQ(get32(out, 8), 0x20u); CHECK_EQ(get32(out, 12), 0x99u);
+    CHECK_EQ(get32(out, 16), 0u); CHECK_EQ(get32(out, 20), 0x1234u);
+    IpcResponse e; std::vector<uint8_t> o2(0x100);
+    n = ipc_encode_tipc_response(e, 16, 0x415, o2.data(), o2.size());   // error: just the result word
+    CHECK_EQ(n, 12u); CHECK_EQ(get32(o2, 4), 1u); CHECK_EQ(get32(o2, 8), 0x415u);
+    // request parsing: raw data follows the descriptors without padding
+    std::vector<uint8_t> m; put32(m, 17); put32(m, 2); put32(m, 0x65732b00); put32(m, 0x74);
+    IpcMessage msg; std::string err;
+    CHECK(ipc_parse(m.data(), m.size(), 0x1004, msg, err));
+    CHECK_EQ(msg.type, 17u); CHECK_EQ(msg.raw.size(), 8u); CHECK_EQ(get32(msg.raw, 0), 0x65732b00u);
+}
+
 int main() {
+    test_tipc_response();
     test_request_all_descriptors();
     test_alignment_depends_on_address();
     test_truncated();

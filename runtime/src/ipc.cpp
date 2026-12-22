@@ -96,6 +96,25 @@ size_t ipc_encode_response(const IpcResponse& r, uint64_t addr, uint8_t* out, si
     return v.size();
 }
 
+size_t ipc_encode_tipc_response(const IpcResponse& r, uint32_t type, uint32_t result, uint8_t* out, size_t cap) {
+    std::vector<uint8_t> v;
+    bool hd = !r.copy_handles.empty() || !r.move_handles.empty();
+    size_t rawlen = (4 + r.raw.size() + 3) & ~size_t(3);
+    put32(v, type & 0xFFFF);
+    put32(v, uint32_t(rawlen / 4) | (hd ? 1u << 31 : 0));
+    if (hd) {
+        put32(v, uint32_t(r.copy_handles.size() << 1) | uint32_t(r.move_handles.size() << 5));
+        for (auto h : r.copy_handles) put32(v, h);
+        for (auto h : r.move_handles) put32(v, h);
+    }
+    put32(v, result);
+    v.insert(v.end(), r.raw.begin(), r.raw.end());
+    v.resize(v.size() + (rawlen - 4 - r.raw.size()), 0);
+    if (v.size() > cap) return 0;
+    std::memcpy(out, v.data(), v.size());
+    return v.size();
+}
+
 bool cmif_parse_request(const IpcMessage& m, bool domain, CmifRequest& o, std::string& err) {
     o = CmifRequest{};
     const auto& raw = m.raw;
