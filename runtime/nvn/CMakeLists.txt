@@ -1,6 +1,6 @@
 # NVN: the Switch's graphics API implemented on OpenGL 4.5 (see docs/NVN.md). GL is loaded at run time (EGL/WGL), nothing to link.
 add_library(nxrt_nvn STATIC
-  shader/translate.cpp gl_context.cpp formats.cpp gpu.cpp nvn_state.cpp names.cpp png.cpp api_state.cpp api_objects.cpp api_cmd.cpp)
+  shader/translate.cpp gl_context.cpp formats.cpp gpu.cpp nvn_state.cpp names.cpp png.cpp api_state.cpp api_objects.cpp api_cmd.cpp window_presenter.cpp)
 target_include_directories(nxrt_nvn PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 target_link_libraries(nxrt_nvn PUBLIC nxrt_runtime Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)

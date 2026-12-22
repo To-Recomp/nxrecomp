@@ -26,6 +26,9 @@ public:
     virtual void present(const Frame& f) = 0;
 };
 
+// A window (SDL2, own thread) showing the presented frames; `on_close` runs when the user closes it. Null when the run-time was built without SDL.
+std::shared_ptr<Presenter> make_window_presenter(std::function<void()> on_close);
+
 constexpr uint32_t kDriverUboBinding = 35;       // {vec4 alpha reference, uvec4 {NVN alpha function}}: fixed-function state the hardware applies after the shader
 
 // A shader stage translated to GLSL 4.5 (separable program conventions, see docs/NVN.md).

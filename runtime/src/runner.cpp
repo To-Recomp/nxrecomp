@@ -138,6 +138,7 @@ int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
         for (uint32_t i = 0; i < prog.n_exports; i++) if (std::strcmp(prog.exports[i].name, "nvnBootstrapLoader") == 0) has_nvn = true;
         if (has_nvn) {
             nvn::Config nc;
+            if (!p.cfg.headless) nc.presenter = nvn::make_window_presenter([&p] { p.request_exit(0); });
             nc.screenshot_after = p.cfg.screenshot_sec; nc.screenshot_file = p.cfg.screenshot_file; nc.log = p.cfg.log_nvn;
             if (!nvn::install(p, prog, std::move(nc), err)) { std::fprintf(stderr, "[nxrt] cannot install the NVN back end: %s\n", err.c_str()); return 2; }
         }
