@@ -25,7 +25,8 @@ const char* runner_usage() {
            "  --language <c>   system language (default en-US; ja fr de it es zh-CN ko nl pt ru zh-TW en-GB fr-CA es-419 zh-Hans zh-Hant pt-BR)\n"
            "  --headless       no window, no audio device (audio is consumed in real time and dropped), no input\n"
            "  --log-services   print every IPC request (service::command and result)\n"
-           "  --trace-svc      print every supervisor call after it completed\n"
+           "  --trace-svc      print every supervisor call on entry and its result on return\n"
+           "  --watchdog <s>   dump every thread's wait state when no supervisor call happened for <s> seconds\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n";
 }
 
@@ -46,6 +47,7 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--save") { if (!val(o.cfg.save_dir)) return false; }
         else if (a == "--program") { if (!val(o.program)) return false; }
         else if (a == "--language") { std::string v; if (!val(v)) return false; o.cfg.language = language_index(v, err); if (o.cfg.language < 0) return false; }
+        else if (a == "--watchdog") { std::string v; if (!val(v)) return false; o.cfg.watchdog_seconds = std::atoi(v.c_str()); }
         else if (a == "--headless") o.cfg.headless = true;
         else if (a == "--log-services") o.cfg.log_services = true;
         else if (a == "--trace-svc") o.cfg.trace_svc = true;

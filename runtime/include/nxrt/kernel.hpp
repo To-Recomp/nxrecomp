@@ -246,6 +246,7 @@ struct ProcessConfig {
     bool headless = false;
     bool log_services = false;
     bool trace_svc = false;
+    int watchdog_seconds = 0;      // >0: dump every thread's state when no SVC happened for this long
     std::string name = "game";
     int language = 1;              // nn::settings language index (1 = en-US)
     int region = 1;                // 0 Japan, 1 USA, 2 Europe
@@ -344,6 +345,7 @@ public:
     Result get_info(KThread& t, uint32_t id0, uint32_t handle, uint64_t id1, uint64_t& out);
     void request_exit(int code);
     bool terminating() const { return terminating_.load(); }
+    std::string dump_threads();                         // one line per live thread: wait kind, last svc, lr
 
 private:
     void do_svc_(KThread& t, uint32_t imm);
@@ -357,6 +359,8 @@ private:
     std::vector<uint64_t> free_tls_;
     uint64_t tls_next_ = layout::kTlsBase;
     std::atomic<bool> terminating_{false};
+    std::atomic<uint64_t> svc_count_{0};
+    std::thread watchdog_;
     int exit_code_ = 0;
     bool exited_ = false;
     std::chrono::steady_clock::time_point start_;

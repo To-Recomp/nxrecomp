@@ -38,15 +38,31 @@ const char* svc_name(uint32_t n) {
 constexpr uint32_t kHeapAlign = 0x200000;
 }
 
+std::string Process::dump_threads() {
+    static const char* kinds[] = {"running", "WaitSynchronization", "ArbitrateLock", "WaitProcessWideKey", "WaitForAddress", "SleepThread"};
+    std::string out;
+    std::lock_guard<std::mutex> lk(lock);
+    for (auto& t : threads_) {
+        if (!t->started || t->exited) continue;
+        char b[256];
+        std::snprintf(b, sizeof b, "  thread '%s' tid=%" PRIu64 " prio %d: %s (addr 0x%" PRIx64 ") last svc 0x%02X (%s) lr=0x%" PRIx64 "\n",
+                      t->name.c_str(), t->tid, t->priority, kinds[int(t->wait)], t->wait_addr, t->last_svc, svc_name(t->last_svc), t->last_pc_hint);
+        out += b;
+    }
+    return out;
+}
+
 void Process::svc(KThread& t, uint32_t imm) {
     t.last_svc = imm;
     t.last_pc_hint = t.ctx.x[30];
+    svc_count_++;
     if (terminating_) throw ProcessExit{0};
+    if (cfg.trace_svc)
+        log("svc", "[%s] > %s(0x%02X) x0=0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64 " x3=0x%" PRIx64 " lr=0x%" PRIx64,
+            t.name.c_str(), svc_name(imm), imm, t.ctx.x[0], t.ctx.x[1], t.ctx.x[2], t.ctx.x[3], t.ctx.x[30]);
     do_svc_(t, imm);
-    if (cfg.trace_svc) {
-        log("svc", "[%s] %s(0x%02X) x0=0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64 " lr=0x%" PRIx64,
-            t.name.c_str(), svc_name(imm), imm, t.ctx.x[0], t.ctx.x[1], t.ctx.x[2], t.ctx.x[30]);
-    }
+    if (cfg.trace_svc)
+        log("svc", "[%s] < %s = 0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64, t.name.c_str(), svc_name(imm), t.ctx.x[0], t.ctx.x[1], t.ctx.x[2]);
 }
 
 static std::string read_cstr(Process& p, uint64_t addr, size_t maxlen) {

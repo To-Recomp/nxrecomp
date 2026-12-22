@@ -105,6 +105,7 @@ void test_condvar_signal_acquires_free_mutex() {
     CHECK(f.blocked(hw, WaitKind::CondVar));
     CHECK_EQ(word(f, M)->load(), 0u);          // kernel unlocked the mutex address (no waiters)
     CHECK_EQ(word(f, K)->load(), 1u);          // and flagged the key
+    CHECK(f.p->dump_threads().find("WaitProcessWideKey") != std::string::npos);   // what the watchdog prints
     f.p->signal_pwk(K, 1);
     CHECK(f.wait_for([&] { return w.done.load() == 1; }));
     CHECK_EQ(w.result.load(), 0ull);

@@ -80,6 +80,7 @@ size_t HandleTable::count() const {
 Process::Process(const ProcessConfig& c) : cfg(c), host(make_null_backend()), start_(std::chrono::steady_clock::now()) {}
 
 Process::~Process() {
+    if (watchdog_.joinable()) { request_exit(exit_code_); watchdog_.join(); }
     request_exit(exit_code_);   // no-op if already exiting
     std::vector<std::shared_ptr<KThread>> ts;
     { std::lock_guard<std::mutex> lk(lock); ts = threads_; }
@@ -292,7 +293,28 @@ KThread* Process::start_main_thread(uint64_t entry, uint64_t x0) {
 
 int Process::run() {
     start_main_thread(entry_pc, 0);
-    return wait_exit();
+    if (cfg.watchdog_seconds > 0) {
+        watchdog_ = std::thread([this] {
+            uint64_t last = svc_count_.load();
+            int idle = 0;
+            std::unique_lock<std::mutex> lk(lock);
+            while (!exited_) {
+                exit_cv.wait_for(lk, std::chrono::seconds(1));
+                if (exited_) break;
+                uint64_t now = svc_count_.load();
+                idle = now == last ? idle + 1 : 0;
+                last = now;
+                if (idle == cfg.watchdog_seconds) {
+                    lk.unlock();
+                    log("watchdog", "no supervisor call for %d s; threads:\n%s", idle, dump_threads().c_str());
+                    lk.lock();
+                }
+            }
+        });
+    }
+    int code = wait_exit();
+    if (watchdog_.joinable()) watchdog_.join();
+    return code;
 }
 
 int Process::wait_exit() {
