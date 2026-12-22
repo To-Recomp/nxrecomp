@@ -146,7 +146,9 @@ Result GuestMemory::retype(uint64_t addr, uint64_t size, uint32_t type, uint32_t
     if (!aligned(addr, size)) return rc::InvalidAddress;
     std::lock_guard<std::mutex> lk(mtx_);
     if (!range_all_(addr, size, ~0u, false)) return rc::InvalidCurrentMemory;
-    res_.commit(addr, size, host_prot_(perm));
+    // Shared-memory views stay host-writable even when the guest may only read them: the host side
+    // (hid, ...) publishes updates through them. Guest permission is what QueryMemory reports.
+    res_.commit(addr, size, host_prot_(perm) | (type == MT_SharedMemory ? int(kProtW) : 0));
     split_(addr); split_(addr + size);
     for (auto it = map_.find(addr); it->first < addr + size; ++it) { it->second.type = type; it->second.perm = perm; }
     merge_(addr, addr + size);

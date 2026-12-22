@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <vector>
 #include "nxrt/context.hpp"
+#include "nxrt/host.hpp"
 #include "nxrt/hostthread.hpp"
 #include "nxrt/ipc.hpp"
 #include "nxrt/memory.hpp"
@@ -307,6 +308,12 @@ public:
         if (!e) e = std::make_shared<T>(*this);
         return *static_cast<T*>(e.get());
     }
+
+    // Optional sink for log lines (tests); when empty lines go to stderr.
+    std::function<void(const std::string& tag, const std::string& line)> log_hook;
+
+    // host back end for input/audio (null by default; the runner installs the SDL one)
+    std::shared_ptr<HostBackend> host;
 
     // memory bookkeeping
     uint64_t heap_size = 0;

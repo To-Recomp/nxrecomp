@@ -77,7 +77,7 @@ size_t HandleTable::count() const {
 }
 
 // ---- process ------------------------------------------------------------------------------------------------------------
-Process::Process(const ProcessConfig& c) : cfg(c), start_(std::chrono::steady_clock::now()) {}
+Process::Process(const ProcessConfig& c) : cfg(c), host(make_null_backend()), start_(std::chrono::steady_clock::now()) {}
 
 Process::~Process() {
     request_exit(exit_code_);   // no-op if already exiting
@@ -105,6 +105,12 @@ uint64_t Process::tick() const {
 
 void Process::logv(const char* tag, const char* fmt, va_list ap) const {
     std::lock_guard<std::mutex> lk(log_mtx_);
+    if (log_hook) {
+        char buf[2048];
+        std::vsnprintf(buf, sizeof buf, fmt, ap);
+        log_hook(tag, buf);
+        return;
+    }
     std::fprintf(stderr, "[%s] ", tag);
     std::vfprintf(stderr, fmt, ap);
     std::fputc('\n', stderr);

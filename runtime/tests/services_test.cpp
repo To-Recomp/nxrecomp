@@ -1,0 +1,349 @@
+// HLE services driven through real CMIF messages (see Rpc in fixture.hpp). Expected values are hand
+// computed (calendar dates, parcel bytes, mixing) or taken from the switchbrew layouts.
+#include "fixture.hpp"
+#include "nxrt/service_list.hpp"
+#include <cstring>
+
+using namespace nxt;
+
+namespace {
+
+// Backend whose audio pull callbacks are driven by the test and whose pad is scripted.
+struct FakeBackend : HostBackend {
+    struct Input : HostInput { PadState* pad; PadState poll() override { return *pad; } };
+    struct Sink : AudioSink {
+        AudioPull* slot; bool* started;
+        void start() override { *started = true; }
+        void stop() override { *started = false; }
+    };
+    PadState pad; AudioPull pull; bool started = false;
+    std::unique_ptr<HostInput> make_input() override { auto i = std::make_unique<Input>(); i->pad = &pad; return i; }
+    std::unique_ptr<AudioSink> make_audio(uint32_t, uint32_t, AudioPull p) override {
+        pull = std::move(p); auto s = std::make_unique<Sink>(); s->slot = &pull; s->started = &started; return s;
+    }
+};
+
+struct S : Fix {
+    std::shared_ptr<FakeBackend> be = std::make_shared<FakeBackend>();
+    std::vector<std::string> logs;
+    S() {
+        p->host = be;
+        p->log_hook = [this](const std::string& t, const std::string& l) { logs.push_back(t + ": " + l); };
+        services_register_all(*p);
+    }
+    std::shared_ptr<Interface> make(const char* name) { return p->services.at(name)(*p); }
+};
+
+std::vector<uint8_t> i64(int64_t v) { return bytes_of(v); }
+
+void put_cal(std::vector<uint8_t>& v, uint16_t y, uint8_t mo, uint8_t d, uint8_t h, uint8_t mi, uint8_t s) {
+    uint8_t c[8] = {uint8_t(y & 0xFF), uint8_t(y >> 8), mo, d, h, mi, s, 0};
+    append(v, c, 8);
+}
+
+void test_time() {
+    S s;
+    Rpc tz(s, s.make("time:u")); 
+    auto z = tz.call(3);
+    CHECK_EQ(z.r, 0u);
+    Rpc zone(s, z.moved[0]);
+    auto cal = [&](int64_t t) { return zone.call(101, i64(t)); };
+    auto r = cal(0);
+    CHECK_EQ(r.r, 0u);
+    CHECK_EQ(Rpc::get<uint16_t>(r, 0), 1970u); CHECK_EQ(r.data[2], 1); CHECK_EQ(r.data[3], 1);
+    CHECK_EQ(r.data[4], 0); CHECK_EQ(r.data[5], 0); CHECK_EQ(r.data[6], 0);
+    CHECK_EQ(Rpc::get<uint32_t>(r, 8), 4u);              // Thursday
+    CHECK_EQ(Rpc::get<uint32_t>(r, 12), 0u);             // day of year
+    CHECK_EQ(std::string(reinterpret_cast<const char*>(&r.data[16])), std::string("UTC"));
+    r = cal(951782400);                                  // 2000-02-29 00:00:00 UTC, a Tuesday, day 59 of the year
+    CHECK_EQ(Rpc::get<uint16_t>(r, 0), 2000u); CHECK_EQ(r.data[2], 2); CHECK_EQ(r.data[3], 29);
+    CHECK_EQ(Rpc::get<uint32_t>(r, 8), 2u); CHECK_EQ(Rpc::get<uint32_t>(r, 12), 59u);
+    r = cal(1700000000);                                 // 2023-11-14 22:13:20 UTC, Tuesday, day 317
+    CHECK_EQ(Rpc::get<uint16_t>(r, 0), 2023u); CHECK_EQ(r.data[2], 11); CHECK_EQ(r.data[3], 14);
+    CHECK_EQ(r.data[4], 22); CHECK_EQ(r.data[5], 13); CHECK_EQ(r.data[6], 20);
+    CHECK_EQ(Rpc::get<uint32_t>(r, 8), 2u); CHECK_EQ(Rpc::get<uint32_t>(r, 12), 317u);
+    r = cal(-1);                                         // 1969-12-31 23:59:59, Wednesday, day 364
+    CHECK_EQ(Rpc::get<uint16_t>(r, 0), 1969u); CHECK_EQ(r.data[2], 12); CHECK_EQ(r.data[3], 31);
+    CHECK_EQ(r.data[4], 23); CHECK_EQ(r.data[5], 59); CHECK_EQ(r.data[6], 59);
+    CHECK_EQ(Rpc::get<uint32_t>(r, 8), 3u); CHECK_EQ(Rpc::get<uint32_t>(r, 12), 364u);
+    // calendar -> posix
+    uint64_t H = s.heap();
+    std::vector<uint8_t> pl; put_cal(pl, 2000, 2, 29, 0, 0, 0);
+    auto px = zone.call(202, pl, {}, {{H, 8}});
+    CHECK_EQ(px.r, 0u); CHECK_EQ(Rpc::get<int32_t>(px), 1);
+    int64_t t; std::memcpy(&t, s.p->mem.host(H), 8); CHECK_EQ(t, 951782400);
+    // clock objects
+    Rpc mgr(s, s.make("time:u"));
+    auto uc = mgr.call(0); Rpc clock(s, uc.moved[0]);
+    auto now = clock.call(0);
+    CHECK(Rpc::get<int64_t>(now) > 1700000000);
+}
+
+void test_set_and_apm() {
+    S s;
+    Rpc set(s, s.make("set"));
+    CHECK(std::memcmp(set.call(0).data.data(), "en-US\0\0\0", 8) == 0);
+    CHECK_EQ(Rpc::get<int32_t>(set.call(3)), 18);
+    CHECK_EQ(Rpc::get<int32_t>(set.call(4)), 1);
+    uint64_t H = s.heap();
+    auto l = set.call(1, {}, {}, {{H, 18 * 8}});
+    CHECK_EQ(Rpc::get<int32_t>(l), 18);
+    CHECK(std::memcmp(s.p->mem.host(H + 8), "en-US", 5) == 0);
+    CHECK(std::memcmp(s.p->mem.host(H + 16), "fr\0", 3) == 0);
+    CHECK(std::memcmp(set.call(2, bytes_of(int32_t(3))).data.data(), "de", 2) == 0);
+    CHECK(set.call(2, bytes_of(int32_t(99))).r != 0);
+    Rpc apm(s, s.make("apm"));
+    auto sess = apm.call(0);
+    Rpc as(s, sess.moved[0]);
+    std::vector<uint8_t> pl; uint32_t mode = 1, cfg = 0x20004; append(pl, &mode, 4); append(pl, &cfg, 4);
+    CHECK_EQ(as.call(0, pl).r, 0u);
+    CHECK_EQ(Rpc::get<uint32_t>(as.call(1, bytes_of(mode))), 0x20004u);
+    CHECK_EQ(Rpc::get<uint32_t>(as.call(1, bytes_of(uint32_t(0)))), 0x00010000u);
+}
+
+void test_applet() {
+    S s;
+    Rpc oe(s, s.make("appletOE"));
+    auto px = oe.call(0, bytes_of(uint64_t(0)));
+    Rpc proxy(s, px.moved[0]);
+    auto csg = proxy.call(0); Rpc common(s, csg.moved[0]);
+    auto ev = common.call(0);
+    CHECK_EQ(ev.copied.size(), 1u);
+    auto event = s.p->handles.get_as<KReadableEvent>(ev.copied[0]);
+    CHECK(event && event->is_signaled());                         // the launch focus message is pending
+    CHECK_EQ(Rpc::get<uint32_t>(common.call(1)), 15u);            // FocusStateChanged
+    CHECK(!event->is_signaled());
+    CHECK_EQ(common.call(1).r, 0x680u);                           // no more messages
+    CHECK_EQ(Rpc::get<uint8_t>(common.call(5)), 1);               // docked
+    CHECK_EQ(Rpc::get<uint8_t>(common.call(9)), 1);               // in focus
+    CHECK_EQ(Rpc::get<uint8_t>(common.call(8)), 0);
+    auto res = common.call(60);
+    CHECK_EQ(Rpc::get<int32_t>(res, 0), 1920); CHECK_EQ(Rpc::get<int32_t>(res, 4), 1080);
+    auto fn = proxy.call(20); Rpc funcs(s, fn.moved[0]);
+    CHECK(std::memcmp(funcs.call(21).data.data(), "en-US", 5) == 0);
+    CHECK_EQ(Rpc::get<uint8_t>(funcs.call(40)), 1);
+    auto sc = proxy.call(1); Rpc self(s, sc.moved[0]);
+    CHECK_EQ(Rpc::get<uint64_t>(self.call(40)), 1ull);            // managed layer id
+    auto wc = proxy.call(2); Rpc win(s, wc.moved[0]);
+    CHECK_EQ(win.call(10).r, 0u);
+}
+
+void test_lm() {
+    S s;
+    Rpc lm(s, s.make("lm"));
+    auto lg = lm.call(0, {}, {}, {}, {}, true);
+    Rpc logger(s, lg.moved[0]);
+    uint64_t H = s.heap();
+    // LogPacketHeader: pid, tid, flags(head|tail = 3), pad, severity 2 (warn), verbosity 0, payload size 14
+    uint8_t* b = s.p->mem.host(H);
+    std::memset(b, 0, 0x100);
+    b[16] = 3; b[18] = 2;
+    uint32_t psz = 2 + 5 + 2 + 5; std::memcpy(b + 20, &psz, 4);
+    uint8_t* d = b + 0x18;
+    d[0] = 6; d[1] = 5; std::memcpy(d + 2, "mymod", 5);          // module
+    d[7] = 2; d[8] = 5; std::memcpy(d + 9, "hello", 5);          // message
+    CHECK_EQ(logger.call(0, {}, {{H, 0x18 + psz}}).r, 0u);
+    CHECK_EQ(s.logs.size(), 1u);
+    CHECK_EQ(s.logs[0], std::string("guest-log: warn mymod: hello"));
+    // two packets: head only then tail only are concatenated
+    std::memset(b, 0, 0x100);
+    b[16] = 1; b[18] = 1; psz = 2 + 3; std::memcpy(b + 20, &psz, 4); d[0] = 2; d[1] = 3; std::memcpy(d + 2, "abc", 3);
+    CHECK_EQ(logger.call(0, {}, {{H, 0x18 + psz}}).r, 0u);
+    CHECK_EQ(s.logs.size(), 1u);
+    b[16] = 2; d[0] = 2; d[1] = 3; std::memcpy(d + 2, "def\0", 3);
+    CHECK_EQ(logger.call(0, {}, {{H, 0x18 + psz}}).r, 0u);
+    CHECK_EQ(s.logs.size(), 2u);
+    CHECK_EQ(s.logs[1], std::string("guest-log: info : abcdef"));
+}
+
+void test_audout() {
+    S s;
+    Rpc mgr(s, s.make("audout:u"));
+    uint64_t H = s.heap();
+    std::vector<uint8_t> pl; uint32_t rate = 48000; uint16_t ch = 2, rsv = 0; uint64_t aruid = 0;
+    append(pl, &rate, 4); append(pl, &ch, 2); append(pl, &rsv, 2); append(pl, &aruid, 8);
+    auto o = mgr.call(1, pl, {{H, 0x20}}, {{H + 0x100, 0x20}}, {0x1234});
+    CHECK_EQ(o.r, 0u);
+    CHECK_EQ(Rpc::get<uint32_t>(o, 0), 48000u); CHECK_EQ(Rpc::get<uint32_t>(o, 4), 2u); CHECK_EQ(Rpc::get<uint32_t>(o, 8), 2u);
+    Rpc out(s, o.moved[0]);
+    CHECK_EQ(Rpc::get<uint32_t>(out.call(0)), 1u);                 // stopped
+    auto evh = out.call(4);
+    auto event = s.p->handles.get_as<KReadableEvent>(evh.copied[0]);
+    // two buffers of 100 and 50 stereo frames; samples encode (buffer, frame) so the mix is checkable
+    int16_t* b1 = reinterpret_cast<int16_t*>(s.p->mem.host(H + 0x1000));
+    int16_t* b2 = reinterpret_cast<int16_t*>(s.p->mem.host(H + 0x2000));
+    for (int i = 0; i < 100; i++) { b1[2 * i] = int16_t(i + 1); b1[2 * i + 1] = int16_t(-(i + 1)); }
+    for (int i = 0; i < 50; i++) { b2[2 * i] = int16_t(1000 + i); b2[2 * i + 1] = int16_t(2000 + i); }
+    auto desc = [&](uint64_t at, uint64_t ptr, uint64_t bytes) {
+        uint64_t d[5] = {0, ptr, bytes, bytes, 0}; std::memcpy(s.p->mem.host(at), d, sizeof d); };
+    desc(H + 0x300, H + 0x1000, 400); desc(H + 0x340, H + 0x2000, 200);
+    CHECK_EQ(out.call(3, bytes_of(uint64_t(0xAAAA)), {{H + 0x300, 0x28}}).r, 0u);
+    CHECK_EQ(out.call(3, bytes_of(uint64_t(0xBBBB)), {{H + 0x340, 0x28}}).r, 0u);
+    CHECK_EQ(Rpc::get<uint8_t>(out.call(6, bytes_of(uint64_t(0xAAAA)))), 1);
+    CHECK_EQ(Rpc::get<uint8_t>(out.call(6, bytes_of(uint64_t(0xCCCC)))), 0);
+    CHECK_EQ(Rpc::get<uint32_t>(out.call(9)), 2u);
+    CHECK_EQ(out.call(1).r, 0u);
+    CHECK(s.be->started);
+    CHECK_EQ(Rpc::get<uint32_t>(out.call(0)), 0u);                 // started
+    std::vector<int16_t> mix(120 * 2);
+    s.be->pull(mix.data(), 120);
+    CHECK_EQ(mix[0], 1); CHECK_EQ(mix[1], -1); CHECK_EQ(mix[2 * 99], 100); CHECK_EQ(mix[2 * 99 + 1], -100);
+    CHECK_EQ(mix[2 * 100], 1000); CHECK_EQ(mix[2 * 119 + 1], 2019);        // first 20 frames of buffer 2
+    CHECK(event->is_signaled());
+    auto rel = out.call(5, {}, {}, {{H + 0x400, 0x40}});
+    CHECK_EQ(Rpc::get<uint32_t>(rel), 1u);
+    uint64_t tag; std::memcpy(&tag, s.p->mem.host(H + 0x400), 8); CHECK_EQ(tag, 0xAAAAull);
+    CHECK(!event->is_signaled());
+    CHECK_EQ(Rpc::get<uint64_t>(out.call(10)), 120ull);
+    s.be->pull(mix.data(), 60);                                    // 30 frames left of buffer 2, then silence
+    CHECK_EQ(mix[0], 1020); CHECK_EQ(mix[2 * 29 + 1], 2049); CHECK_EQ(mix[2 * 30], 0); CHECK_EQ(mix[2 * 59 + 1], 0);
+    CHECK_EQ(Rpc::get<uint32_t>(out.call(5, {}, {}, {{H + 0x400, 0x40}})), 1u);
+    std::memcpy(&tag, s.p->mem.host(H + 0x400), 8); CHECK_EQ(tag, 0xBBBBull);
+    CHECK_EQ(Rpc::get<uint64_t>(out.call(10)), 150ull);
+    // stopped streams output silence and keep their queue
+    CHECK_EQ(out.call(3, bytes_of(uint64_t(0xDDDD)), {{H + 0x300, 0x28}}).r, 0u);
+    CHECK_EQ(out.call(2).r, 0u);
+    mix.assign(mix.size(), 7); s.be->pull(mix.data(), 10);
+    CHECK_EQ(mix[0], 0); CHECK_EQ(Rpc::get<uint32_t>(out.call(9)), 1u);
+    CHECK_EQ(Rpc::get<uint8_t>(out.call(11)), 1);                  // flush returns the pending buffer
+    CHECK_EQ(Rpc::get<uint32_t>(out.call(5, {}, {}, {{H + 0x400, 0x40}})), 1u);
+}
+
+void test_hid() {
+    S s;
+    Rpc hid(s, s.make("hid"));
+    auto ar = hid.call(0, bytes_of(uint64_t(0x50)));
+    Rpc res(s, ar.moved[0]);
+    auto sh = res.call(0);
+    CHECK_EQ(sh.copied.size(), 1u);
+    auto shm = s.p->handles.get_as<KSharedMemory>(sh.copied[0]);
+    CHECK(shm && shm->size == 0x40000);
+    std::vector<uint8_t> st; uint32_t style = 1; uint64_t aruid = 0x50; append(st, &style, 4); append(st, "\0\0\0\0", 4); append(st, &aruid, 8);   // u32, pad, u64 (natural alignment)
+    CHECK_EQ(hid.call(100, st).r, 0u);
+    CHECK_EQ(Rpc::get<uint32_t>(hid.call(101, bytes_of(aruid))), 1u);
+    s.be->pad.connected = true; s.be->pad.buttons = NPAD_A | NPAD_Plus; s.be->pad.lx = 12345; s.be->pad.ry = -777;
+    CHECK_EQ(hid.call(103, bytes_of(aruid)).r, 0u);
+    // wait for the updater thread to publish samples
+    auto rd64 = [&](uint64_t off) { uint64_t v; shm->read(off, &v, 8); return v; };
+    bool ok = false;
+    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); ok = rd64(0x9A00 + 0x40 + 24) >= 2; }
+    CHECK(ok);
+    uint32_t style_set; shm->read(0x9A00, &style_set, 4);
+    CHECK_EQ(style_set, 1u);
+    uint64_t base = 0x9A00 + 0x40;
+    CHECK_EQ(rd64(base + 8), 17ull);
+    uint64_t tail = rd64(base + 16);
+    CHECK(tail < 17);
+    uint64_t e = base + 0x20 + tail * 0x30;
+    CHECK_EQ(rd64(e + 16), uint64_t(NPAD_A | NPAD_Plus));
+    int32_t lx, ry; shm->read(e + 24, &lx, 4); shm->read(e + 36, &ry, 4);
+    CHECK_EQ(lx, 12345); CHECK_EQ(ry, -777);
+    uint32_t attr; shm->read(e + 40, &attr, 4); CHECK_EQ(attr, 3u);
+    CHECK_EQ(rd64(e), rd64(e + 8));                                  // both sampling numbers agree
+    // the guest sees the same bytes in its mapping, and host updates keep flowing into it
+    Ctx& c = s.tmain->ctx; c.rt = s.tmain; c.mem = s.p->mem.base();
+    uint64_t at = layout::kAliasBase;
+    CHECK_EQ(sv(c, 0x13, sh.copied[0], at, 0x40000, 1), 0ull);
+    uint64_t t0 = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + base + 16));
+    bool moved = false;
+    for (int i = 0; i < 500 && !moved; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); moved = *reinterpret_cast<uint64_t*>(s.p->mem.host(at + base + 16)) != t0; }
+    CHECK(moved);
+    CHECK_EQ(sv(c, 0x14, sh.copied[0], at, 0x40000), 0ull);
+    // unplugged pad: style set cleared
+    s.be->pad.connected = false;
+    ok = false;
+    for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); shm->read(0x9A00, &style_set, 4); ok = style_set == 0; }
+    CHECK(ok);
+}
+
+void test_vi_and_nvdrv() {
+    S s;
+    Rpc root(s, s.make("vi:u"));
+    auto ds = root.call(0, bytes_of(uint32_t(0)));
+    Rpc disp(s, ds.moved[0]);
+    uint64_t H = s.heap();
+    auto name = std::vector<uint8_t>(0x40, 0); std::memcpy(name.data(), "Default", 7);
+    auto od = disp.call(1010, name);
+    CHECK_EQ(od.r, 0u); CHECK_EQ(Rpc::get<uint64_t>(od), 1ull);
+    auto res = disp.call(1102, bytes_of(uint64_t(1)));
+    CHECK_EQ(Rpc::get<int64_t>(res, 0), 1920); CHECK_EQ(Rpc::get<int64_t>(res, 8), 1080);
+    std::vector<uint8_t> ol = name; uint64_t layer = 1, aruid = 0; append(ol, &layer, 8); append(ol, &aruid, 8);
+    auto ly = disp.call(2020, ol, {}, {{H, 0x100}}, {}, true);
+    CHECK_EQ(ly.r, 0u); CHECK_EQ(Rpc::get<int64_t>(ly), 0x3C);
+    // parcel: header {payload size 0x28, payload offset 0x10, objects size 4, objects offset 0x38}, flat binder object
+    // {type 2, flags 0, binder id 1, cookie 0, "dispdrv\0"} then the object offset table
+    uint32_t w[4]; std::memcpy(w, s.p->mem.host(H), 16);
+    CHECK_EQ(w[0], 0x28u); CHECK_EQ(w[1], 0x10u); CHECK_EQ(w[2], 4u); CHECK_EQ(w[3], 0x38u);
+    int32_t type; std::memcpy(&type, s.p->mem.host(H + 0x10), 4); CHECK_EQ(type, 2);
+    int64_t id; std::memcpy(&id, s.p->mem.host(H + 0x18), 8); CHECK_EQ(id, 1);
+    CHECK(std::memcmp(s.p->mem.host(H + 0x28), "dispdrv\0", 8) == 0);
+    auto ld = disp.call(1000, {}, {}, {{H + 0x200, 0x60}});
+    CHECK_EQ(Rpc::get<uint64_t>(ld), 1ull);
+    CHECK(std::memcmp(s.p->mem.host(H + 0x200), "Default", 8) == 0);
+    auto ve = disp.call(5202, bytes_of(uint64_t(1)));
+    CHECK_EQ(ve.copied.size(), 1u);
+    auto vev = s.p->handles.get_as<KReadableEvent>(ve.copied[0]);
+    bool fired = false;
+    for (int i = 0; i < 400 && !fired; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); fired = vev->is_signaled(); }
+    CHECK(fired);
+    // nvdrv
+    Rpc nv(s, s.make("nvdrv"));
+    CHECK_EQ(nv.call(3, bytes_of(uint32_t(0x100000)), {}, {}, {0x10, 0x11}).r, 0u);
+    std::memcpy(s.p->mem.host(H + 0x300), "/dev/nvmap\0", 11);
+    auto op = nv.call(0, {}, {{H + 0x300, 11}});
+    CHECK_EQ(Rpc::get<int32_t>(op, 0), 1); CHECK_EQ(Rpc::get<uint32_t>(op, 4), 0u);
+    auto qe = nv.call(4, [] { std::vector<uint8_t> v; int32_t fd = 1; uint32_t e = 0; append(v, &fd, 4); append(v, &e, 4); return v; }());
+    CHECK_EQ(qe.copied.size(), 1u);
+    CHECK_EQ(Rpc::get<uint32_t>(nv.call(2, bytes_of(int32_t(1)))), 0u);
+}
+
+void test_acc_pctl_csrng() {
+    S s;
+    Rpc acc(s, s.make("acc:u0"));
+    CHECK_EQ(Rpc::get<int32_t>(acc.call(0)), 1);
+    uint64_t H = s.heap();
+    auto lst = acc.call(2, {}, {}, {{H, 0x80}});
+    CHECK_EQ(lst.r, 0u);
+    uint8_t uid[16]; std::memcpy(uid, s.p->mem.host(H), 16);
+    CHECK_EQ(uid[0], 1); CHECK_EQ(uid[8], 2);
+    auto pf = acc.call(5, std::vector<uint8_t>(uid, uid + 16));
+    Rpc prof(s, pf.moved[0]);
+    auto base = prof.call(1);
+    CHECK(std::memcmp(&base.data[0x18], "Player", 6) == 0);
+    Rpc pctl(s, s.make("pctl"));
+    auto sv_ = pctl.call(0, bytes_of(uint64_t(0)), {}, {}, {}, true);
+    Rpc pc(s, sv_.moved[0]);
+    CHECK_EQ(Rpc::get<uint8_t>(pc.call(1031)), 0);
+    Rpc rng(s, s.make("csrng"));
+    std::memset(s.p->mem.host(H), 0, 64);
+    CHECK_EQ(rng.call(0, {}, {}, {{H, 64}}).r, 0u);
+    int nz = 0; for (int i = 0; i < 64; i++) nz += s.p->mem.host(H)[i] != 0;
+    CHECK(nz > 40);
+}
+
+void test_sm() {
+    S s;
+    Rpc sm(s, s.p->named_ports.at("sm:")(*s.p));
+    auto name = [](const char* n) { std::vector<uint8_t> v(8, 0); std::memcpy(v.data(), n, std::strlen(n)); return v; };
+    CHECK_EQ(sm.call(1, name("set")).r, 0x415u);                  // GetService before Initialize
+    CHECK_EQ(sm.call(0, bytes_of(uint64_t(0)), {}, {}, {}, true).r, 0u);
+    auto g = sm.call(1, name("set"));
+    CHECK_EQ(g.r, 0u); CHECK_EQ(g.moved.size(), 1u);
+    Rpc set(s, g.moved[0]);
+    CHECK_EQ(Rpc::get<int32_t>(set.call(4)), 1);
+}
+
+} // namespace
+
+int main() {
+    test_sm();
+    test_time();
+    test_set_and_apm();
+    test_applet();
+    test_lm();
+    test_audout();
+    test_hid();
+    test_vi_and_nvdrv();
+    test_acc_pctl_csrng();
+    TEST_MAIN_END();
+}
