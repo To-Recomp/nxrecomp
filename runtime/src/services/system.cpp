@@ -20,10 +20,12 @@ public:
     // payload: TLV chunks {u8 type, u8 size, bytes}: 2 message, 3 line, 4 file, 5 function, 6 module, 7 thread, 10 program name
     Result Log(IpcCall& c) {
         BufRef b = c.in_buf(0);
+        if (proc.cfg.log_services) proc.log("lm", "Log: A=%zu X=%zu size=%llu", c.msg.a.size(), c.msg.x.size(), (unsigned long long)b.size);
         if (!b || b.size < 0x18) return 0;
         uint8_t flags = b.p[16], sev = b.p[18];
         uint32_t psz; std::memcpy(&psz, b.p + 20, 4);
         if (0x18ull + psz > b.size) psz = uint32_t(b.size - 0x18);
+        if (proc.cfg.log_services) proc.log("lm", "packet flags=0x%02x severity=%u payload=%u buffer=%llu", flags, sev, psz, (unsigned long long)b.size);
         const uint8_t* d = b.p + 0x18;
         for (uint32_t i = 0; i + 2 <= psz;) {
             uint8_t type = d[i], sz = d[i + 1];
@@ -275,6 +277,10 @@ public:
         cmd(4, "GetLastOpenedUser", &IAccountService::GetLast);
         cmd(5, "GetProfile", &IAccountService::GetProfile);
         cmd(100, "InitializeApplicationInfo", &IAccountService::Nop);
+        cmd(140, "InitializeApplicationInfoV2", &IAccountService::Nop);
+        cmd(160, "InitializeApplicationInfoV3", &IAccountService::Nop);
+        cmd(51, "TrySelectUserWithoutInteraction", &IAccountService::GetLast);
+        cmd(150, "IsUserAccountSwitchLocked", &IAccountService::False);
         cmd(101, "GetBaasAccountManagerForApplication", &IAccountService::GetBaas);
     }
     Result GetUserCount(IpcCall& c) { c.push<int32_t>(1); return 0; }
@@ -283,6 +289,7 @@ public:
     Result GetLast(IpcCall& c) { c.push_bytes(kUserId, 16); return 0; }
     Result GetProfile(IpcCall& c) { c.out_object(std::make_shared<IProfile>(proc)); return 0; }
     Result Nop(IpcCall&) { return 0; }
+    Result False(IpcCall& c) { c.push<uint8_t>(0); return 0; }
     Result GetBaas(IpcCall& c) { c.out_object(std::make_shared<IManagerForApplication>(proc)); return 0; }
 };
 
@@ -318,6 +325,13 @@ public:
     Result ChangedEvent(IpcCall& c) { c.out_copy_handle(proc.add_handle(proc.new_event())); return 0; }
 };
 
+// A service the title connects to at start-up but whose commands are not implemented: GetService
+// succeeds and the first command aborts naming the service and the command number.
+class IUnimplementedService : public Interface {
+public:
+    IUnimplementedService(Process& p, const char* nm) : Interface(p, nm) {}
+};
+
 } // namespace
 
 void register_system_services(Process& p) {
@@ -329,6 +343,7 @@ void register_system_services(Process& p) {
     p.services["pctl"] = [](Process& pr) { return std::make_shared<IParentalControlFactory>(pr); };
     p.services["acc:u0"] = [](Process& pr) { return std::make_shared<IAccountService>(pr); };
     p.services["aoc:u"] = [](Process& pr) { return std::make_shared<IAddOnContentManager>(pr); };
+    p.services["ectx:aw"] = [](Process& pr) { return std::make_shared<IUnimplementedService>(pr, "ectx:aw"); };
     p.services["csrng"] = [](Process& pr) { return std::make_shared<ICsrng>(pr); };
 }
 

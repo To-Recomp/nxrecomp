@@ -129,9 +129,43 @@ public:
     Result AnyLeft(IpcCall& c) { c.push<uint8_t>(0); return 0; }
 };
 
+// nn::am::service::IStorage / IStorageAccessor over a byte vector.
+class IStorageAccessor : public Interface {
+public:
+    IStorageAccessor(Process& p, std::shared_ptr<std::vector<uint8_t>> d) : Interface(p, "nn::am::service::IStorageAccessor"), data_(std::move(d)) {
+        cmd(0, "GetSize", &IStorageAccessor::GetSize);
+        cmd(10, "Write", &IStorageAccessor::Write);
+        cmd(11, "Read", &IStorageAccessor::Read);
+    }
+    Result GetSize(IpcCall& c) { c.push<int64_t>(int64_t(data_->size())); return 0; }
+    Result Write(IpcCall& c) {
+        int64_t off = c.pop<int64_t>(); BufRef b = c.in_buf(0);
+        if (off < 0 || !b || uint64_t(off) + b.size > data_->size()) return 0x1B80;     // out of range
+        std::memcpy(data_->data() + off, b.p, size_t(b.size)); return 0;
+    }
+    Result Read(IpcCall& c) {
+        int64_t off = c.pop<int64_t>(); BufRef b = c.out_buf(0);
+        if (off < 0 || !b || uint64_t(off) + b.size > data_->size()) return 0x1B80;
+        std::memcpy(b.p, data_->data() + off, size_t(b.size)); return 0;
+    }
+private:
+    std::shared_ptr<std::vector<uint8_t>> data_;
+};
+class IStorage : public Interface {
+public:
+    IStorage(Process& p, std::vector<uint8_t> d) : Interface(p, "nn::am::service::IStorage"), data_(std::make_shared<std::vector<uint8_t>>(std::move(d))) {
+        cmd(0, "Open", &IStorage::Open);
+    }
+    Result Open(IpcCall& c) { c.out_object(std::make_shared<IStorageAccessor>(proc, data_)); return 0; }
+private:
+    std::shared_ptr<std::vector<uint8_t>> data_;
+};
+
 class IApplicationFunctions : public Interface {
 public:
     explicit IApplicationFunctions(Process& p) : Interface(p, "nn::am::service::IApplicationFunctions") {
+        cmd(1, "PopLaunchParameter", &IApplicationFunctions::PopLaunchParameter);
+        cmd(20, "EnsureSaveData", &IApplicationFunctions::EnsureSaveData);
         cmd(21, "GetDesiredLanguage", &IApplicationFunctions::GetDesiredLanguage);
         cmd(22, "SetTerminateResult", &IApplicationFunctions::Nop);
         cmd(23, "GetDisplayVersion", &IApplicationFunctions::GetDisplayVersion);
@@ -147,6 +181,19 @@ public:
         cmd(130, "GetGpuErrorDetectedSystemEvent", &IApplicationFunctions::GetGpuEvent);
     }
     Result Nop(IpcCall&) { return 0; }
+    // Launch parameters of a title started from the home menu: kind 2 = the pre-selected user (magic, selected flag, uid);
+    // every other channel is empty.
+    Result PopLaunchParameter(IpcCall& c) {
+        uint32_t kind = c.pop<uint32_t>();
+        if (kind != 2) return 0x280;                       // am: no data in this channel
+        std::vector<uint8_t> d(0x88, 0);
+        uint32_t magic = 0xC79497CA, sel = 1;
+        std::memcpy(d.data(), &magic, 4); std::memcpy(d.data() + 4, &sel, 4);
+        d[8] = 0x01; d[16] = 0x02;                         // the single account (see acc:u0)
+        c.out_object(std::make_shared<IStorage>(proc, std::move(d)));
+        return 0;
+    }
+    Result EnsureSaveData(IpcCall& c) { for (int i = 0; i < 16; i++) c.pop<uint8_t>(); c.push<int64_t>(0); return 0; }   // save data directories are created on open
     Result GetDesiredLanguage(IpcCall& c) {
         static const char* codes[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW", "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
         uint64_t v = 0; const char* s = codes[proc.cfg.language]; std::memcpy(&v, s, std::strlen(s));

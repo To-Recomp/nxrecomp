@@ -331,6 +331,10 @@ void test_sm() {
     CHECK_EQ(g.r, 0u); CHECK_EQ(g.moved.size(), 1u);
     Rpc set(s, g.moved[0]);
     CHECK_EQ(Rpc::get<int32_t>(set.call(4)), 1);
+    // with an access list (main.npdm) names outside it are refused with ResultNotAllowed, not aborted on
+    s.p->npdm.services.push_back({"set", false});
+    CHECK_EQ(sm.call(1, name("hid")).r, 0x1015u);
+    CHECK_EQ(sm.call(1, name("set")).r, 0u);
     // TIPC flavour (type = 16 + command): Initialize with a pid, then GetService("set") returning a move handle
     auto w32 = [&](uint8_t* m, size_t o, uint32_t v) { std::memcpy(m + o, &v, 4); };
     auto r32 = [&](const uint8_t* m, size_t o) { uint32_t v; std::memcpy(&v, m + o, 4); return v; };

@@ -110,7 +110,11 @@ Result hle_session_request(Process& p, KThread& t, std::shared_ptr<HleConn>& con
         p.fatal("unsupported IPC message type %u (only CMIF request/control are implemented)", m.type);
 
     CmifRequest req;
-    if (!cmif_parse_request(m, control ? false : conn.domain, req, err)) p.fatal("malformed CMIF request: %s", err.c_str());
+    if (!cmif_parse_request(m, control ? false : conn.domain, req, err)) {
+        std::string words;
+        for (size_t i = 0; i < 12 && 4 * i + 4 <= in.size(); i++) { char b[16]; uint32_t w; std::memcpy(&w, &in[4 * i], 4); std::snprintf(b, sizeof b, " %08x", w); words += b; }
+        p.fatal("malformed CMIF request: %s (type %u, domain %d, raw %zu bytes, message words:%s)", err.c_str(), m.type, int(conn.domain), m.raw.size(), words.c_str());
+    }
 
     if (control) {
         std::vector<uint8_t> payload;
@@ -128,9 +132,10 @@ Result hle_session_request(Process& p, KThread& t, std::shared_ptr<HleConn>& con
             resp.move_handles.push_back(p.handles.add(new_client_for(p, o)));
             break; }
         case CTRL_CloneCurrentObject: case CTRL_CloneCurrentObjectEx: {
-            std::shared_ptr<Interface> o;
-            { std::lock_guard<std::mutex> lk(conn.mtx); o = conn.objects[0]; }
-            resp.move_handles.push_back(p.handles.add(new_client_for(p, o)));
+            // The clone is another session onto the same server state: a domain stays one domain (shared object table).
+            auto cs = std::make_shared<KClientSession>();
+            cs->proc = &p; cs->hle = connp;
+            resp.move_handles.push_back(p.handles.add(cs));
             break; }
         case CTRL_QueryPointerBufferSize: {
             uint16_t s = uint16_t(conn.pointer_buffer_size); payload.resize(4, 0); std::memcpy(payload.data(), &s, 2); break; }

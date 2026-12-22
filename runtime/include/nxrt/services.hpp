@@ -63,8 +63,10 @@ public:
     BufRef in_x(size_t i) const { return ref_(msg.x, i); }
     BufRef out_b(size_t i) const { return ref_(msg.b, i); }
     BufRef out_c(size_t i) const { return ref_(msg.c, i); }
-    BufRef in_buf(size_t i) const { return i < msg.a.size() ? in_a(i) : in_x(i - msg.a.size()); }
-    BufRef out_buf(size_t i) const { return i < msg.b.size() ? out_b(i) : out_c(i - msg.b.size()); }
+    // 'Auto-select' buffers arrive as an A/B descriptor plus an X/C descriptor of which one is empty; the
+    // i-th buffer is the i-th non-empty descriptor of the A-then-X (B-then-C) sequence.
+    BufRef in_buf(size_t i) const { return pick_(msg.a, msg.x, i); }
+    BufRef out_buf(size_t i) const { return pick_(msg.b, msg.c, i); }
     size_t num_in_bufs() const { return msg.a.size() + msg.x.size(); }
     size_t num_out_bufs() const { return msg.b.size() + msg.c.size(); }
 
@@ -90,6 +92,12 @@ private:
     [[noreturn]] void underflow_(size_t need) const;
     void out_pos_align_(size_t a) { while (out.size() % a) out.push_back(0); }
     BufRef ref_(const std::vector<IpcBufDesc>& v, size_t i) const;
+    BufRef pick_(const std::vector<IpcBufDesc>& a, const std::vector<IpcBufDesc>& b, size_t i) const {
+        size_t n = 0;
+        for (const auto* v : {&a, &b})
+            for (size_t k = 0; k < v->size(); k++) if ((*v)[k].size != 0 && n++ == i) return ref_(*v, k);
+        return BufRef{};
+    }
     size_t in_pos_ = 0;
 };
 
