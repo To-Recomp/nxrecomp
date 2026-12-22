@@ -37,7 +37,7 @@ void register_builders(FnTable& t) {
     SETI("QueueBuilderSetCommandFlushThreshold", QueueBuilderData, flush_threshold); GETI("QueueBuilderGetCommandFlushThreshold", QueueBuilderData, flush_threshold);
     SETI("QueueBuilderSetQueuePriority", QueueBuilderData, priority); GETI("QueueBuilderGetQueuePriority", QueueBuilderData, priority);
     FN("QueueBuilderSetQueueMemory") { auto* b = gp<QueueBuilderData>(c, c.x[0]); b->memory = c.x[1]; b->memory_size = c.x[2]; });
-    GETI("QueueBuilderGetQueueMemory", QueueBuilderData, memory); GETI("QueueBuilderGetMemory", QueueBuilderData, memory);
+    GETI("QueueBuilderGetMemory", QueueBuilderData, memory);
     GETI("QueueBuilderGetMemorySize", QueueBuilderData, memory_size);
     FN("QueueBuilderGetQueueMemorySize") {
         auto* b = gp<QueueBuilderData>(c, c.x[0]);

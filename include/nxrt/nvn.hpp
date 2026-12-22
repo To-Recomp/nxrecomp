@@ -26,6 +26,8 @@ public:
     virtual void present(const Frame& f) = 0;
 };
 
+constexpr uint32_t kDriverUboBinding = 35;       // {vec4 alpha reference, uvec4 {NVN alpha function}}: fixed-function state the hardware applies after the shader
+
 // A shader stage translated to GLSL 4.5 (separable program conventions, see docs/NVN.md).
 struct TextureBinding {
     uint32_t index = 0;                        // NVN texture binding index (nvnCommandBufferBindTexture / BindSeparateTexture)
@@ -36,6 +38,7 @@ struct StageGlsl {
     std::string source;
     uint32_t ubo_vec4[16] = {};                // vec4 count of each declared uniform block (0 = not declared); binding = stage * 16 + index
     std::vector<TextureBinding> textures;      // sampler k of the stage uses GL texture unit stage * 16 + k
+    bool alpha_test = false;                   // fragment stage reads the alpha-test state from the driver uniform block (binding kDriverUboBinding)
 };
 // Turns the shader data the game passed to nvnProgramSetShaders into GLSL. `data` is the GPU address (== guest address) of the
 // compiled shader, `control` the guest address of its control section. Returns false with `error` when the shader cannot be
@@ -45,9 +48,7 @@ using ShaderCompiler = std::function<bool(const uint8_t* guest_mem, const Shader
 
 struct Config {
     std::shared_ptr<Presenter> presenter;
-    // Files (relative paths are used as given) holding the NV_gpu_program5 assembly of the game's shaders; see docs/NVN.md.
-    std::vector<std::string> shader_libraries;
-    // Replaces the built-in shader translation (tests, tools). Default: translate through the shader libraries.
+    // Replaces the built-in Maxwell shader translation (tests, tools). Default: translate_maxwell.
     ShaderCompiler shader_compiler;
     // Write the first presented frame at or after this time (seconds since the device was created) as PNG; 0 disables.
     double screenshot_after = 0;

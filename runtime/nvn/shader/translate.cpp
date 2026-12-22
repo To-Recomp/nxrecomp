@@ -70,7 +70,7 @@ private:
     std::set<int> ins_, outs_, vs_ins_;        // generic attribute indices
     std::set<int> used_in_comps_;
     uint32_t ubo_words_[14] = {};
-    bool uses_quad_ = false, uses_fragw_ = false;
+    bool uses_quad_ = false, uses_fragw_ = false, alpha_test_ = false;
     struct Sym { int tex = -1, samp = -1; };
     Sym sym_[256];
     struct Tex { int idx, samp; };
@@ -405,6 +405,7 @@ void Translator::insn(uint64_t w, uint32_t pc) {
 void Translator::emit_exit_outputs() {
     if (sph_.stage != 5) return;
     uint32_t omap = sph_.omap_targets;
+    if (omap & 8) { alpha_test_ = true; line("if (!alpha_pass(" + Fl(3) + ")) discard;"); }          // fixed-function alpha test on target 0, as the hardware does after the shader
     int base = 0;
     for (int t = 0; t < 8; t++) {
         for (int c = 0; c < 4; c++) if ((omap >> (t * 4 + c)) & 1) line(fmt("fo_%d[%d] = ", t, c) + Fl(base + c) + ";");
@@ -434,6 +435,12 @@ std::string Translator::assemble() {
         s += fmt("layout(std140, binding = %d) uniform CB%d { uvec4 v[%u]; } cb%d;\n", int(sph_.stage == 5 ? 16 : 0) + i, i, v4, i);
     }
     for (size_t k = 0; k < texs_.size(); k++) s += fmt("layout(binding = %d) uniform sampler2D tex%zu;\n", int(fs ? 16 : 0) + int(k), k);
+    if (alpha_test_) {
+        out_.alpha_test = true;
+        s += fmt("layout(std140, binding = %u) uniform NvnDriver { vec4 alpha_ref; uvec4 alpha_func; } drv;\n", kDriverUboBinding);
+        s += "bool alpha_pass(float a) {\n  switch (drv.alpha_func.x) {\n    case 1u: return false;\n    case 2u: return a < drv.alpha_ref.x;\n    case 3u: return a == drv.alpha_ref.x;\n"
+             "    case 4u: return a <= drv.alpha_ref.x;\n    case 5u: return a > drv.alpha_ref.x;\n    case 6u: return a != drv.alpha_ref.x;\n    case 7u: return a >= drv.alpha_ref.x;\n    default: return true;\n  }\n}\n";
+    }
     for (int r : regs_) s += fmt("uint R%d;\n", r);
     for (int p : preds_) s += fmt("bool P%d;\n", p);
     for (int r : used_regions_) s += fmt("bool skip%d;\n", r);

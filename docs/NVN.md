@@ -1,0 +1,100 @@
+# NVN: the Switch's graphics API in the run-time
+
+`runtime/nvn/` (library `nxrt_nvn`, public header `include/nxrt/nvn.hpp`) replaces the NVN driver that a title links into its `sdk` module. The game's own driver
+would talk to the GPU through nvdrv and Maxwell push buffers; instead `nvnBootstrapLoader` is overridden (`Process::override_function`) by a host function that
+returns host implementations of every NVN entry point, rendered with OpenGL 4.5 core. Guest code, `nvdrv` and the hosbinder relay below it never run NVN code.
+
+Reference material: the public NVN API as reconstructed in h1k421's MIT-licensed `nvn.h` (enumerant values, object sizes, signatures) and the Maxwell instruction
+tables of Ryujinx (MIT). Nothing from the game is stored in the repository: the shader translator reads the shaders the game hands to `nvnProgramSetShaders`
+at run time.
+
+## Entry points
+
+`nvnBootstrapLoader(name)` and `nvnDeviceGetProcAddress(device, name)` return the address of a host function registered with `Process::register_host_function`;
+`runtime/nvn/names.cpp` lists the 535 names the game's loader requests. 493 are implemented; the others abort with `NVN: nvn... is not implemented` the first
+time they are *called*. Names outside the list return 0 (as the driver does). `nvn_table_test` keeps the table and the list consistent.
+
+Not implemented (abort naming themselves): compute (`DispatchCompute*`), transform feedback, tessellation levels/patch size, `DrawTexture`, multi-draw-indirect-count, image
+bindings (`BindImage*`), storage buffers (`BindStorageBuffer*` record fine, a draw aborts), the `*Deferred` bind variants, viewport swizzles, conditional render, tiled
+downsample, sample locations, virtual memory pools (`MemoryPoolMapVirtual`, `VIRTUAL`/`PHYSICAL` pools), sparse textures, GL interop, `ProgramSetShadersExt`,
+subroutines, `ResolveDepthBuffer`, stencil cull criteria, coverage modulation tables, `SyncCreateGLSync`. The primitive types QUAD_STRIP and POLYGON abort when drawn; QUADS are converted to triangles.
+
+## Object model
+
+* Builders and state objects (`NVNblendState`, `NVNtextureBuilder`, ...) are plain data in guest memory; `guest_layout.hpp` defines one layout per type inside the size
+  fixed by the NVN header. Setters/getters are generated from small field tables (`api_state.cpp`). State objects are copied *by value* into recorded commands.
+* Every object with host state (device, queue, window, command buffer, pools, textures, buffers, samplers, programs, syncs, events) stores `{id, tag}` in its first 8 bytes;
+  `id` indexes the per-process object table, `tag` catches calls with an uninitialised or foreign object (fatal, naming the function). Pool/offset/size of storage-backed
+  objects are mirrored after the handle so the `Get*MemoryPool/Offset` queries work.
+* GPU virtual addresses are **guest addresses** (identity): a memory pool's address is the address of its storage, a buffer's address is pool + offset. Draws read vertex, index,
+  uniform and copy data straight from guest memory, so there is nothing to synchronise except for the rule below.
+
+## Execution
+
+One worker thread per process (`Gpu`) owns the OpenGL context (EGL surfaceless/pbuffer through `dlopen` on Linux, a hidden window with WGL on Windows; GL is loaded at
+run time, nothing links against a GL library). Command buffers record host-side command lists (`cmd.hpp`); `nvnCommandBufferEndRecording` registers the list under a
+handle, `nvnQueueSubmitCommands` posts it to the worker. Fences (`QueueFenceSync`, `SyncWait`), events and `QueueFinish` are ordered through the same worker. Command and
+control memory are bookkeeping only (the host-side list never runs out; the memory callback is never invoked). State persists between submitted lists (the NVN rule is that
+every list sets what it needs).
+
+Update/dirty rules (what the host reads from guest memory, and when):
+
+| data | rule |
+|---|---|
+| vertex/index buffers, uniform buffers, `UpdateUniformBuffer`, copies | read from guest memory when the command executes; one streaming upload per `(address, size)` and submitted list |
+| textures | **host objects only**: texels live in GL textures and are written by `CopyBufferToTexture`, `WriteTexels`, clears and rendering. The pool memory behind a texture is not read, except for *packaged* textures (`TextureBuilderSetPackagedTextureData`), whose block-linear data is de-swizzled once on first use |
+| `ReadTexels`, `CopyTextureToBuffer` | GL read-back into guest memory when executed |
+| events | the 32-bit value in pool memory is written/polled by the worker |
+
+Window textures are ordinary render-target textures. `nvnWindowAcquireTexture` hands them out round-robin (blocking when all active textures are in flight),
+`nvnQueuePresentTexture` posts a present task: `glFinish`, read-back as RGBA8, pacing to `interval` x 16.67 ms, then `Presenter::present(Frame)`. The front end implements
+`nxrt::nvn::Presenter` (the run-time's `--screenshot SEC FILE` presenter writes a PNG).
+
+Window origin: window y = 0 is always memory row 0 (`glClipControl` follows `nvnDeviceSetWindowOriginMode`, the depth mode follows `SetDepthMode`). With the default lower-left
+origin the rows are reversed at presentation. *(Inferred, not yet confirmed against game output.)*
+
+Device info (`nvnDeviceGetInteger`) answers a Tegra X1 with API 55.15 (values measured on hardware; the SDK 14.3 NVN requires 55.x).
+
+## Textures
+
+Formats: R/RG/RGB/RGBA 8/16/32 (UNORM, SNORM, UINT, SINT, float), depth/stencil, RGBA8 sRGB, RGB565/5A1/4444, RGB10A2, R11G11B10F, RGB9E5, BGRA8, BC1-7 and RGTC, ASTC (needs
+`GL_KHR_texture_compression_astc_ldr`; there is no software decoder, an ASTC texture on a driver without it aborts naming the format). The `*_UI2F/I2F` formats abort.
+Targets: 1D, 2D, 3D, 1D array, 2D array, cube, cube array, rectangle, 2D multisample. Texture views map to `glTextureView` (levels, layers, format, swizzle, target).
+`compute_layout` computes the block-linear layout (64x8-byte gobs, block height from the level height, per-level and per-layer alignment) used for storage sizes and for
+packaged data; the gob address swizzle is covered by a hand-computed test. The block-height heuristic is **inferred**, so storage sizes may differ from the real driver's.
+
+## Shaders
+
+The game feeds `nvnProgramSetShaders` with GLSLC output: `NVNshaderData.data` points to *GPU code* (32 prefix bytes, a 0x50-byte shader program header (SPH) at offset
+`ctl[0x708]`, then Maxwell SASS; shader constants follow at `ctl[0x700]`) and `.control` to the 0x878-byte *control section* (magic `0x98761234`). Layout facts used (reverse
+engineered from the shipped shaders, see `runtime/nvn/shader/translate.cpp`):
+
+* SPH: word 0 bits 0-4 type (1 = vertex/tess/geometry, 2 = pixel), 10-13 stage (1 vertex, 5 fragment); words 6-13 input interpolation (2 bits per component: 1 flat,
+  2 perspective, 3 no-perspective); words 18-19 output map (colour target components, depth, sample mask).
+* Constant banks: `c[0]` driver (not used by the shipped shaders, abort if read), `c[1]` shader constants (read from the GPU code at `ctl[0x700]`), `c[2]` the per-stage
+  texture-handle table (texture binding *i* at byte `0x20 + 8*i`, separate-sampler binding *j* at `0x420 + 8*j`; a handle is `Rt | Rs` where `Rt` = word of the texture table,
+  `Rs` = word of the sampler table), `c[3+k]` uniform buffer *k* of the stage.
+* Translation: `shader/translate.cpp` decodes with the Maxwell encoding table (`opcodes.inc`) and emits GLSL 4.5 separable programs: registers are `uint` globals, predicates `bool`,
+  attributes `a_n`/`o_n`/`i_n` at the NVN locations, uniform blocks at binding `stage*16 + index`, `sampler2D tex<k>` at unit `stage*16 + k` (the draw resolves the handle tables
+  to texture/sampler pool entries). Implemented: ALD/AST (generic attributes, position, point size), IPA (perspective correction through `gl_FragCoord.w`, flat, no-perspective,
+  saturate, multiply), FMUL/FADD/FFMA (R/C/I/32I forms, scale, neg, abs, saturate), MOV/MOV32I, MUFU (cos sin ex2 lg2 rcp rsq sqrt), RRO, FMNMX, FSETP, PSETP, SEL, LOP, F2F (rounding),
+  S2R (Y direction), KIL, EXIT, SHFL.BFLY (quad neighbours) and FSWZADD (derivatives), TEX with a bindless handle (2D; implicit LOD, LOD zero/level/bias),
+  forward SSY/SYNC regions (divergence emulated with skip flags), fixed-function alpha test on target 0, fragment depth output. Everything else aborts with the opcode form
+  and a hash of the shader. Not implemented: branches/loops, integer ALU beyond LOP, other texture ops (TEXS, TLD4, TXQ...), geometry/tessellation/compute stages,
+  vertex attributes with integer formats, instance/vertex id.
+* All 274 + 134 programs of the game's shader libraries translate and compile as GLSL (checked with a local script against the real files; the files are not part of the repository).
+
+`Config::shader_compiler` replaces the translator (tests inject GLSL).
+
+## Performance notes
+
+Per draw: all fixed-function state is re-applied (about 60 GL calls), vertex/uniform ranges are copied from guest memory into a 64 MiB GL ring buffer (deduplicated per
+`(address, size)` within a submitted list), textures resolve through the pools. Presentation reads the frame back (`glGetTextureImage`) and hands RGBA8 to the presenter: one
+8 MB copy per 1080p frame. `FenceSync` and presentation call `glFinish`. This is simple and correct, not fast; the first optimisation steps would be dirty tracking of the
+fixed-function state and persistently mapped upload buffers.
+
+## Tests
+
+`nvn_gl_test` (loader, device info, builders, clear/scissor/blend/indexed draw/texture sampling/present, packaged texture, block-linear layout), `nvn_shader_test`
+(hand-assembled SASS through the whole path: interpolated colour, constant buffers and shader constants, alpha test, texture fetch through the handle table, translator errors) and
+`nvn_table_test`. GPU tests print `SKIP` and exit 77 when no OpenGL 4.5 context can be created; CTest sets `LIBGL_ALWAYS_SOFTWARE=1` so Mesa uses llvmpipe.

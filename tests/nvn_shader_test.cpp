@@ -136,6 +136,24 @@ int main() {
     img = draw(pcb, [&] { g.call("nvnCommandBufferBindUniformBuffer", {r.cb, NVN_SHADER_STAGE_FRAGMENT, 0, r.addr(ub), 16}); });
     CHECK(near4(px(img, W, 10, 10), {128, 102, 51, 255}));
 
+    // fixed-function alpha test (colour state GREATER, reference 0.5): alpha 1.0 passes, alpha 0.4 is discarded and leaves the black clear colour
+    {
+        uint64_t cs = g.alloc(4), cs0 = g.alloc(4);
+        g.call("nvnColorStateSetDefaults", {cs}); g.call("nvnColorStateSetAlphaTest", {cs, NVN_ALPHA_FUNC_GREATER}); g.call("nvnColorStateSetDefaults", {cs0});
+        auto alpha_draw = [&](float a) {
+            float col[4] = {1.0f, 0.8f, 0.4f, a}; std::memcpy(g.h(r.pmem + (r.addr(ub) - r.pmem)), col, 16);
+            return draw(pcb, [&] {
+                g.call("nvnCommandBufferBindUniformBuffer", {r.cb, NVN_SHADER_STAGE_FRAGMENT, 0, r.addr(ub), 16});
+                g.call("nvnCommandBufferBindColorState", {r.cb, cs}); g.call("nvnCommandBufferSetAlphaRef", {r.cb}, {0.5f});
+            });
+        };
+        auto passed = alpha_draw(1.0f);
+        CHECK(near4(px(passed, W, 10, 10), {128, 102, 51, 255}));
+        auto rejected = alpha_draw(0.4f);
+        CHECK(near4(px(rejected, W, 10, 10), {0, 0, 0, 255}));
+        draw(pcb, [&] { g.call("nvnCommandBufferBindColorState", {r.cb, cs0}); });                     // back to the default state
+    }
+
     // B: texture 2x2 through the handle table; uv = (0..2): REPEAT wrap, nearest -> the quadrant colours repeat every uv unit
     uint64_t tex = r.texture(NVN_TEXTURE_TARGET_2D, 2, 2, 1, NVN_FORMAT_RGBA8);
     uint8_t texels[16] = {255, 0, 0, 255,  0, 255, 0, 255,  0, 0, 255, 255,  255, 255, 255, 255};

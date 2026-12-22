@@ -320,5 +320,21 @@ int main() {
         CHECK_EQ(g.fw, 16u); CHECK_EQ(g.fh, 8u);
         CHECK(near4(px(g.frame_px, 16, 3, 3), {0, 0, 255, 255}));    // the last presented frame was blue
     }
+    // ---- packaged texture: block-linear data in a memory pool, de-swizzled on first use ----
+    {
+        // 16x16 RGBA8: 64-byte rows = one gob wide. Texel (x=3, y=2) lives at gob offset ((3*4 & 63) >> 5) * 256 + ((2 & 7) >> 1) * 64 + ((12 & 31) >> 4) * 32 + (2 & 1) * 16 + (12 & 15) = 76.
+        uint64_t data = pmem + 0x300000;
+        std::memset(g.h(data), 0, 0x1000);
+        uint8_t red[4] = {255, 0, 0, 255}; std::memcpy(g.h(data + 76), red, 4);
+        uint64_t b = g.alloc(kSizeTextureBuilder), t = g.alloc(kSizeTexture);
+        g.call("nvnTextureBuilderSetDevice", {b, dev}); g.call("nvnTextureBuilderSetDefaults", {b});
+        g.call("nvnTextureBuilderSetSize2D", {b, 16, 16}); g.call("nvnTextureBuilderSetFormat", {b, NVN_FORMAT_RGBA8});
+        g.call("nvnTextureBuilderSetStorage", {b, pool, 0x300000}); g.call("nvnTextureBuilderSetPackagedTextureData", {b, data});
+        CHECK_EQ(g.call("nvnTextureInitialize", {t, b}), 1ull);
+        auto v = read_px(t, 16, 16);
+        CHECK(near4(px(v, 16, 3, 2), {255, 0, 0, 255}));
+        CHECK(near4(px(v, 16, 2, 3), {0, 0, 0, 0}));
+        CHECK(near4(px(v, 16, 0, 0), {0, 0, 0, 0}));
+    }
     return g_failures ? 1 : (std::puts("ok"), 0);
 }

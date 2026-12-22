@@ -184,6 +184,7 @@ void Gpu::loop() {
         gl_.glNamedBufferStorage(st_->ring, GLsizeiptr(st_->ring_cap), nullptr, GL_DYNAMIC_STORAGE_BIT);
         gl_.glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
         gl_.glEnable(GL_PROGRAM_POINT_SIZE);
+        gl_.glEnable(GL_FRAMEBUFFER_SRGB);              // sRGB attachments blend and store in linear space, as on the hardware
         gl_.glPixelStorei(GL_UNPACK_ALIGNMENT, 1); gl_.glPixelStorei(GL_PACK_ALIGNMENT, 1);
         if (gl_.glGetError() != GL_NO_ERROR) { started_.set_value("OpenGL initialisation failed"); return; }
         const char* r = reinterpret_cast<const char*>(gl_.glGetString(GL_RENDERER));
@@ -307,11 +308,12 @@ void Gpu::host_to_texture(TextureObj& t, const ViewDesc& v, const CopyRegion& r,
         }
     }
     check_gl("texture upload");
-    t.host_authoritative = true;
+    t.host_authoritative = true; t.uploaded = true;
 }
 
 void Gpu::texture_to_host(TextureObj& t, const ViewDesc& v, const CopyRegion& r, uint8_t* dst, uint64_t row_stride, uint64_t image_stride) {
     uint32_t id = ensure_texture(t);
+    if (t.packaged && !t.uploaded) upload_guest_texture(t);
     const FormatInfo& fi = format_info(t.d.format);
     if (fi.compressed) die("reading back a compressed texture is not implemented");
     int level = (v.set_mask & 1) ? v.level_min : 0;
@@ -335,6 +337,7 @@ void Gpu::write_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, co
 
 // Packaged textures: the game hands over block-linear data in a memory pool; de-swizzle it once, on first use.
 void Gpu::upload_guest_texture(TextureObj& t) {
+    t.uploaded = true;
     const FormatInfo& fi = format_info(t.d.format);
     int layers = t.d.layers();
     for (size_t li = 0; li < t.layout.levels.size(); li++) {
@@ -613,6 +616,19 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 uint64_t off = r.size ? upload_cached(r.addr, n, declared) : stream_upload(nullptr, 0, declared);
                 gl_.glBindBufferRange(GL_UNIFORM_BUFFER, st * 16 + i, s.ring, GLintptr(off), GLsizeiptr(declared));
             }
+        }
+    }
+    // fixed-function alpha test
+    for (uint32_t st = 0; st < 5; st++) {
+        if (!s.prog[st]) continue;
+        for (const StageGlsl& sg : s.prog[st]->glsl) {
+            if (sg.stage != st || !sg.alpha_test) continue;
+            if (kDriverUboBinding >= max_ubo_bindings_) die("the driver uniform block needs uniform buffer binding %u, the GL driver offers %u", kDriverUboBinding, max_ubo_bindings_);
+            uint32_t blk[8] = {};
+            std::memcpy(&blk[0], &s.alpha_ref, 4);
+            blk[4] = s.color.alpha_func;
+            uint64_t off = stream_upload(reinterpret_cast<const uint8_t*>(blk), sizeof blk);
+            gl_.glBindBufferRange(GL_UNIFORM_BUFFER, kDriverUboBinding, s.ring, GLintptr(off), sizeof blk);
         }
     }
     // textures: the shader reads handles from the stage's c[2] table, i.e. whatever BindTexture / BindSeparateTexture / BindSeparateSampler stored
