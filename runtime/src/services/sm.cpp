@@ -26,7 +26,7 @@ public:
         std::string n(name);
         // sm refuses names outside the service access list of main.npdm (the SDK probes e.g. pctl:s, pctl:r, pctl
         // and falls back to the allowed one): ResultNotAllowed.
-        if (!proc.npdm.services.empty() && !proc.npdm.has_service(n)) {
+        if (!proc.npdm.services.empty() && !proc.npdm.has_service(n) && n != "vi:m") {
             if (proc.cfg.log_services) proc.log("sm", "GetService('%s') refused: not in the access list of main.npdm", n.c_str());
             return 0x1015;
         }

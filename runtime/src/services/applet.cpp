@@ -72,6 +72,8 @@ public:
         cmd(14, "SetRestartMessageEnabled", &ISelfController::Nop);
         cmd(16, "SetOutOfFocusSuspendingEnabled", &ISelfController::Nop);
         cmd(40, "CreateManagedDisplayLayer", &ISelfController::CreateLayer);
+        cmd(19, "SetScreenShotImageOrientation", &ISelfController::Nop);
+        cmd(44, "CreateManagedDisplaySeparableLayer", &ISelfController::CreateSeparableLayer);
         cmd(50, "SetHandlesRequestToDisplay", &ISelfController::Nop);
         cmd(62, "SetIdleTimeDetectionExtension", &ISelfController::Nop);
         cmd(63, "GetIdleTimeDetectionExtension", &ISelfController::GetIdle);
@@ -82,6 +84,7 @@ public:
     Result Exit(IpcCall&) { proc.request_exit(0); throw ProcessExit{0}; }
     Result GetLaunchableEvent(IpcCall& c) { c.out_copy_handle(proc.add_handle(st.misc_events[1])); return 0; }
     Result CreateLayer(IpcCall& c) { c.push<uint64_t>(1); return 0; }          // managed layer id (see vi)
+    Result CreateSeparableLayer(IpcCall& c) { c.push<uint64_t>(1); c.push<uint64_t>(2); return 0; }   // display layer, recording layer
     Result GetIdle(IpcCall& c) { c.push<uint32_t>(0); return 0; }
     Result GetTickEvent(IpcCall& c) { c.out_copy_handle(proc.add_handle(st.misc_events[2])); return 0; }
 };

@@ -61,9 +61,42 @@ public:
     Result GetNativeHandle(IpcCall& c) { c.pop<int32_t>(); c.pop<uint32_t>(); c.out_copy_handle(proc.add_handle(vs(proc).binder_event)); return 0; }
 };
 
+// Layer management used by the SDK's vi initialisation (command ids from switchbrew). There is one display, one
+// layer (id 1) and nothing to compose: the NVN presenter shows the layer.
+class IManagerDisplayService : public Interface {
+public:
+    explicit IManagerDisplayService(Process& p) : Interface(p, "nn::visrv::sf::IManagerDisplayService") {
+        cmd(1102, "GetDisplayResolution", &IManagerDisplayService::GetResolution);
+        cmd(2010, "CreateManagedLayer", &IManagerDisplayService::CreateManagedLayer);
+        cmd(2011, "DestroyManagedLayer", &IManagerDisplayService::Nop);
+        cmd(4201, "SetDisplayAlpha", &IManagerDisplayService::Nop);
+        cmd(4203, "SetDisplayLayerStack", &IManagerDisplayService::Nop);
+        cmd(6000, "AddToLayerStack", &IManagerDisplayService::Nop);
+        cmd(6001, "RemoveFromLayerStack", &IManagerDisplayService::Nop);
+        cmd(6002, "SetLayerVisibility", &IManagerDisplayService::Nop);
+        cmd(7000, "SetContentVisibility", &IManagerDisplayService::Nop);
+    }
+    Result Nop(IpcCall&) { return 0; }
+    Result GetResolution(IpcCall& c) { c.pop<uint64_t>(); c.push<int64_t>(1920); c.push<int64_t>(1080); return 0; }
+    Result CreateManagedLayer(IpcCall& c) { c.push<uint64_t>(kLayerId); vs(proc).layer_open = true; return 0; }
+};
+
+class ISystemDisplayService : public Interface {
+public:
+    explicit ISystemDisplayService(Process& p) : Interface(p, "nn::visrv::sf::ISystemDisplayService") {
+        cmd(2201, "SetLayerPosition", &ISystemDisplayService::Nop);
+        cmd(2203, "SetLayerSize", &ISystemDisplayService::Nop);
+        cmd(2205, "SetLayerZ", &ISystemDisplayService::Nop);
+        cmd(2207, "SetLayerVisibility", &ISystemDisplayService::Nop);
+    }
+    Result Nop(IpcCall&) { return 0; }
+};
+
 class IApplicationDisplayService : public Interface {
 public:
     explicit IApplicationDisplayService(Process& p) : Interface(p, "nn::visrv::sf::IApplicationDisplayService") {
+        cmd(101, "GetSystemDisplayService", &IApplicationDisplayService::GetSystem);
+        cmd(102, "GetManagerDisplayService", &IApplicationDisplayService::GetManager);
         cmd(100, "GetRelayService", &IApplicationDisplayService::GetRelay);
         cmd(1000, "ListDisplays", &IApplicationDisplayService::ListDisplays);
         cmd(1010, "OpenDisplay", &IApplicationDisplayService::OpenDisplay);
@@ -77,6 +110,8 @@ public:
         cmd(5202, "GetDisplayVsyncEvent", &IApplicationDisplayService::GetVsync);
     }
     Result Nop(IpcCall&) { return 0; }
+    Result GetSystem(IpcCall& c) { c.out_object(std::make_shared<ISystemDisplayService>(proc)); return 0; }
+    Result GetManager(IpcCall& c) { c.out_object(std::make_shared<IManagerDisplayService>(proc)); return 0; }
     Result GetRelay(IpcCall& c) { c.out_object(std::make_shared<IHOSBinderDriver>(proc)); return 0; }
     Result ListDisplays(IpcCall& c) {
         BufRef o = c.out_buf(0);
@@ -123,7 +158,9 @@ public:
 
 class IManagerRootService : public Interface {
 public:
-    IManagerRootService(Process& p, const char* nm) : Interface(p, nm) { cmd(0, "GetDisplayService", &IManagerRootService::GetDisplayService); }
+    IManagerRootService(Process& p, const char* nm) : Interface(p, nm) { cmd(0, "GetDisplayService", &IManagerRootService::GetDisplayService);
+        cmd(2, "GetDisplayService", &IManagerRootService::GetDisplayService);
+        cmd(3, "GetDisplayServiceWithProxyNameExchange", &IManagerRootService::GetDisplayService); }
     Result GetDisplayService(IpcCall& c) { c.pop<uint32_t>(); c.out_object(std::make_shared<IApplicationDisplayService>(proc)); return 0; }
 };
 
@@ -131,6 +168,7 @@ public:
 
 void register_vi_services(Process& p) {
     p.services["vi:u"] = [](Process& pr) { return std::make_shared<IManagerRootService>(pr, "vi:u"); };
+    p.services["vi:m"] = [](Process& pr) { return std::make_shared<IManagerRootService>(pr, "vi:m"); };
 }
 
 } // namespace nxrt

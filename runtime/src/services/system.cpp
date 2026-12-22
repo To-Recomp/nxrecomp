@@ -138,6 +138,37 @@ int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
 }
 int64_t posix_now() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
+// Time shared memory (0x1000 bytes, layout as in the time sysmodule): lock-free double-buffered records
+//   0x00 steady clock context  {u32 counter, pad, 2 x {u64 internal offset, u128 clock source id}}
+//   0x38 local system clock context, 0x80 network system clock context  {u32 counter, pad, 2 x SystemClockContext(0x20)}
+//   0xC8 automatic correction flag (u8), 0xD0 continuous adjustment time point
+// record n is stored in slot (counter & 1) and counter is published last.
+struct TimeState {
+    explicit TimeState(Process& p) : shm(std::make_shared<KSharedMemory>(p, 0x1000)) {
+        static const uint8_t id[16] = {0x5A, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+        const int64_t steady_base_ns = 99999ll * 1000000000ll;         // steady ns = tick ns + this, so steady time starts near 100000 s
+        int64_t steady_now_s = int64_t(p.ns_since_start() / 1000000000ull) + 100000;
+        // steady clock context
+        uint8_t c[0x18] = {}; std::memcpy(c, &steady_base_ns, 8); std::memcpy(c + 8, id, 16);
+        publish(0x00, 4, c, sizeof c);
+        // system clock contexts: current time = steady seconds + offset
+        int64_t offset = posix_now() - steady_now_s;
+        uint8_t sc[0x20] = {}; std::memcpy(sc, &offset, 8); std::memcpy(sc + 8, &steady_now_s, 8); std::memcpy(sc + 16, id, 16);
+        publish(0x38, 4, sc, sizeof sc);
+        publish(0x80, 4, sc, sizeof sc);
+        uint8_t on = 0; shm->write(0xC8, &on, 1);
+        // continuous adjustment: {u64 clock offset ns, i64 multiplier, u32 divisor log2, pad, SystemClockContext}
+        uint8_t adj[0x30] = {}; int64_t mult = 1; std::memcpy(adj + 8, &mult, 8); std::memcpy(adj + 0x18 + 16, id, 16);
+        publish(0xD0, 4, adj, sizeof adj);
+    }
+    void publish(uint64_t off, uint64_t pad, const uint8_t* rec, size_t n) {
+        uint32_t counter = 1;
+        shm->write(off + 4 + pad + (counter & 1) * n, rec, n);
+        shm->write(off, &counter, 4);
+    }
+    std::shared_ptr<KSharedMemory> shm;
+};
+
 class ISystemClock : public Interface {
 public:
     explicit ISystemClock(Process& p) : Interface(p, "nn::timesrv::ISystemClock") {
@@ -214,7 +245,9 @@ public:
         cmd(2, "GetStandardSteadyClock", &ITimeManager::Steady);
         cmd(3, "GetTimeZoneService", &ITimeManager::Zone);
         cmd(4, "GetStandardLocalSystemClock", &ITimeManager::UserClock);
+        cmd(20, "GetSharedMemoryNativeHandle", &ITimeManager::GetSharedMemory);
     }
+    Result GetSharedMemory(IpcCall& c) { c.out_copy_handle(proc.add_handle(proc.ext<TimeState>("time").shm)); return 0; }
     Result UserClock(IpcCall& c) { c.out_object(std::make_shared<ISystemClock>(proc)); return 0; }
     Result Steady(IpcCall& c) { c.out_object(std::make_shared<ISteadyClock>(proc)); return 0; }
     Result Zone(IpcCall& c) { c.out_object(std::make_shared<ITimeZoneService>(proc)); return 0; }
@@ -316,8 +349,14 @@ public:
         cmd(5, "GetAddOnContentBaseId", &IAddOnContentManager::BaseId);
         cmd(7, "PrepareAddOnContent", &IAddOnContentManager::Prepare);
         cmd(8, "GetAddOnContentListChangedEvent", &IAddOnContentManager::ChangedEvent);
+        cmd(9, "GetAddOnContentLostErrorCode", &IAddOnContentManager::LostError);
         cmd(10, "GetAddOnContentListChangedEventWithProcessId", &IAddOnContentManager::ChangedEvent);
+        cmd(11, "NotifyMountAddOnContent", &IAddOnContentManager::Nop);
+        cmd(12, "NotifyUnmountAddOnContent", &IAddOnContentManager::Nop);
+        cmd(50, "CheckAddOnContentMountStatus", &IAddOnContentManager::Nop);
     }
+    Result Nop(IpcCall&) { return 0; }
+    Result LostError(IpcCall& c) { c.push<uint64_t>(0x7D0A4); return 0; }
     Result Count(IpcCall& c) { c.push<uint32_t>(0); return 0; }
     Result List(IpcCall& c) { c.push<uint32_t>(0); return 0; }
     Result BaseId(IpcCall& c) { c.push<uint64_t>(proc.npdm.title_id + 0x1000); return 0; }

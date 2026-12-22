@@ -15,9 +15,11 @@ public:
         cmd(3, "Initialize", &INvDrvServices::Initialize);
         cmd(4, "QueryEvent", &INvDrvServices::QueryEvent);
         cmd(8, "SetClientPID", &INvDrvServices::SetClientPid);
+        cmd(13, "FinishInitialize", &INvDrvServices::FinishInitialize);
         cmd(11, "Ioctl2", &INvDrvServices::Ioctl);
         cmd(12, "Ioctl3", &INvDrvServices::Ioctl);
     }
+    Result FinishInitialize(IpcCall&) { return 0; }
     Result Initialize(IpcCall& c) { c.pop<uint32_t>(); c.push<uint32_t>(0); return 0; }
     Result SetClientPid(IpcCall& c) { c.pop<uint64_t>(); c.push<uint32_t>(0); return 0; }
     Result Open(IpcCall& c) {
