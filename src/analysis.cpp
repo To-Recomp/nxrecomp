@@ -135,7 +135,13 @@ struct Analyzer {
         unsigned ext = 3, sh = 0;
     };
 
-    bool resolve_jump_table(uint64_t br_pc, unsigned rn, std::vector<uint64_t>& out) {
+    bool resolve_jump_table(uint64_t br_pc, unsigned rn, std::vector<uint64_t>& out, uint64_t fn_entry) {
+        if (resolve_jt(br_pc, rn, out, 0)) return true;
+        out.clear();
+        return br_pc - fn_entry <= 0x4000 && resolve_jt(br_pc, rn, out, fn_entry);
+    }
+    // sim_from != 0: simulate registers linearly from that address (the table base may be set up in an earlier block)
+    bool resolve_jt(uint64_t br_pc, unsigned rn, std::vector<uint64_t>& out, uint64_t sim_from) {
         // find block start: walk back until a control-flow instruction
         uint64_t start = br_pc;
         for (int k = 0; k < 40; ++k) {
@@ -146,6 +152,8 @@ struct Analyzer {
             if (a64::ends_block(i) || i.op == Op::BCond || i.op == Op::CBZ || i.op == Op::TBZ || i.op == Op::BL || i.op == Op::BLR) break;
             start = prev;
         }
+        const uint64_t block_start = start;
+        if (sim_from) start = sim_from;
         AV regs[32];
         auto get = [&](unsigned r) -> AV { return r == 31 ? AV{AV::Const, 0} : regs[r]; };
         for (uint64_t pc = start; pc < br_pc; pc += 4) {
@@ -227,7 +235,7 @@ struct Analyzer {
         // bound
         int64_t count = -1;
         {
-            uint64_t pc = start;
+            uint64_t pc = block_start;
             int seen_b = 0;
             for (int k = 0; k < 14 && count < 0; ++k) {
                 pc -= 4;
@@ -273,7 +281,7 @@ struct Analyzer {
     }
 
     // ---- function scan --------------------------------------------------------------------------
-    struct ScanResult { std::vector<uint64_t> pcs; std::map<uint64_t, std::vector<uint64_t>> tables; std::set<uint64_t> itail; bool exits = false; size_t undecodable = 0; std::vector<uint64_t> calls, tails; size_t indirect_calls = 0; };
+    struct ScanResult { std::vector<uint64_t> pcs; std::map<uint64_t, std::vector<uint64_t>> tables; std::set<uint64_t> itail; bool exits = false; size_t undecodable = 0; std::vector<uint64_t> calls, tails; size_t indirect_calls = 0; size_t data_after_call = 0; };
 
     void scan(uint64_t entry, ScanResult& r) {
         std::unordered_set<uint64_t> seen;
@@ -316,12 +324,16 @@ struct Analyzer {
                     uint64_t t = uint64_t(i.imm);
                     r.calls.push_back(t);
                     if (noreturn.count(t)) goto next_path;
+                    {   // inline data after the call (the callee consumes it through lr): the return address is not code
+                        uint32_t nw;
+                        if (p.fetch(pc + 4, nw)) { Insn ni = a64::decode(nw, pc + 4); if (ni.op == Op::Undef && ni.sub != 1) { ++r.data_after_call; goto next_path; } }
+                    }
                     break;
                 }
                 case Op::BLR: ++r.indirect_calls; break;
                 case Op::BR: {
                     std::vector<uint64_t> tg;
-                    if (i.rn != 30 && resolve_jump_table(pc, i.rn, tg)) {
+                    if (i.rn != 30 && resolve_jump_table(pc, i.rn, tg, entry)) {
                         r.tables[pc] = tg;
                         for (uint64_t t : tg) { if (t != entry && entries.count(t)) r.tails.push_back(t); else stack.push_back(t); }
                     } else if (i.rn == 30) r.exits = true;
