@@ -348,7 +348,7 @@ def main():
         f.write(struct.pack('<I', len(cases)))
         for idx, s, r in cases:
             f.write(struct.pack('<I', idx)); f.write(pack_state(s))
-    res = subprocess.run([os.path.join(build, 'difftest_run'), inp, outp], stderr=subprocess.PIPE, text=True)
+    res = subprocess.run([os.path.join(build, 'difftest_run'), inp, outp], stderr=subprocess.PIPE, text=True, timeout=1800)
     if res.returncode != 0:
         print('harness failed:', res.returncode, res.stderr[-2000:]); return 1
     data = open(outp, 'rb').read()
