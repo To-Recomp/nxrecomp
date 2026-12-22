@@ -192,6 +192,16 @@ template <> struct FpT<double> { using U = uint64_t; static constexpr U qbit = 0
 template <class F> inline typename FpT<F>::U fbits(F f) { return std::bit_cast<typename FpT<F>::U>(f); }
 template <class F> inline F ffrom(typename FpT<F>::U u) { return std::bit_cast<F>(u); }
 template <class F> inline bool is_snan(F f) { return std::isnan(f) && !(fbits(f) & FpT<F>::qbit); }
+// FPCR.FZ: denormal inputs read as zero (sign kept). Tested on the bits: with DAZ set the host
+// classifies a denormal as zero.
+template <class F> inline F fz_in(const Ctx& c, F a) {
+    using U = typename FpT<F>::U;
+    constexpr unsigned fb = sizeof(F) == 4 ? 23 : 52;
+    U b = std::bit_cast<U>(a);
+    if ((c.fpcr & (1u << 24)) && ((b >> fb) & ((U(1) << (sizeof(F) * 8 - 1 - fb)) - 1)) == 0 && (b & ((U(1) << fb) - 1)) != 0)
+        return std::bit_cast<F>(U(b & FpT<F>::sign));
+    return a;
+}
 template <class F> inline F default_nan() { return ffrom<F>(FpT<F>::defnan); }
 template <class F> inline F quiet(F f) { return ffrom<F>(typename FpT<F>::U(fbits(f) | FpT<F>::qbit)); }
 
@@ -230,7 +240,7 @@ template <class F> inline F fp_sqrt(Ctx& c, F a) {
     return F(std::sqrt(a));
 }
 template <class F> inline F fp_max(Ctx& c, F a, F b, bool num) {   // num: FMAXNM
-    F r;
+    F r; a = fz_in(c, a); b = fz_in(c, b);
     if (num) {
         bool qa = std::isnan(a) && !is_snan(a), qb = std::isnan(b) && !is_snan(b);
         if (qa && !std::isnan(b)) return b;
@@ -242,7 +252,7 @@ template <class F> inline F fp_max(Ctx& c, F a, F b, bool num) {   // num: FMAXN
     return a > b ? a : b;
 }
 template <class F> inline F fp_min(Ctx& c, F a, F b, bool num) {
-    F r;
+    F r; a = fz_in(c, a); b = fz_in(c, b);
     if (num) {
         bool qa = std::isnan(a) && !is_snan(a), qb = std::isnan(b) && !is_snan(b);
         if (qa && !std::isnan(b)) return b;
@@ -261,8 +271,8 @@ template <class F> inline F fp_muladd(Ctx& c, F addend, F a, F b) {
         F r;
         bool s1 = is_snan(a), s2 = is_snan(b), s3 = is_snan(addend);
         if (s1 || s2 || s3) fp_ioc(c);
-        if (s1) r = quiet(a); else if (s2) r = quiet(b); else if (s3) r = quiet(addend);
-        else if (std::isnan(a)) r = a; else if (std::isnan(b)) r = b; else r = addend;
+        if (s3) r = quiet(addend); else if (s1) r = quiet(a); else if (s2) r = quiet(b);
+        else if (std::isnan(addend)) r = addend; else if (std::isnan(a)) r = a; else r = b;
         return fpcr_dn(c) ? default_nan<F>() : r;
     }
     if ((inf1 && z2) || (z1 && inf2)) { fp_ioc(c); return default_nan<F>(); }
@@ -280,6 +290,7 @@ template <class F> inline void fp_cmp(Ctx& c, F a, F b, bool signalling) {
 template <class F> inline F fp_round_int(Ctx& c, F x, unsigned mode, bool exact) {
     F r;
     if (nan1(c, x, r)) return r;
+    x = fz_in(c, x);
     if (std::isinf(x) || x == 0) return x;
     if (mode >= 5) { static const unsigned map[4] = {0, 1, 2, 3}; mode = map[fpcr_rmode(c)]; }
     if (std::fabs(x) >= F(4503599627370496.0) || (sizeof(F) == 4 && std::fabs(x) >= F(8388608.0))) return x;
@@ -302,9 +313,9 @@ template <class F> inline F fp_round_int(Ctx& c, F x, unsigned mode, bool exact)
 // FP -> integer (saturating, NaN -> 0), rounding `mode` as fp_round_int (3 = toward zero for fcvtz*).
 template <class F> inline uint64_t fp_to_int(Ctx& c, F x, unsigned mode, bool is_unsigned, unsigned bits, unsigned fbits_) {
     if (std::isnan(x)) { fp_ioc(c); return 0; }
-    if (fbits_) x = F(std::ldexp(double(x), int(fbits_)));
-    F r = fp_round_int<F>(c, x, mode, false);
-    double d = double(r);
+    double xd = double(fz_in(c, x));
+    if (fbits_) xd = std::ldexp(xd, int(fbits_));
+    double d = fp_round_int<double>(c, xd, mode, false);
     if (is_unsigned) {
         double hi = bits == 64 ? 18446744073709551616.0 : 4294967296.0;
         if (d <= -1.0 || (d < 0 && d != 0)) { fp_ioc(c); return 0; }
@@ -323,6 +334,8 @@ template <class F> inline F int_to_fp(Ctx&, uint64_t v, bool is_unsigned, bool i
     F x = r;
     return fbits_ ? F(std::ldexp(x, -int(fbits_))) : x;
 }
+// fcvt between precisions: from/to in {0 = single, 1 = double, 3 = half}; operates on raw bits.
+uint64_t fcvt_prec(Ctx& c, uint64_t bits, unsigned from, unsigned to);
 // half precision (software)
 uint16_t f32_to_f16(Ctx& c, float v);
 uint16_t f64_to_f16(Ctx& c, double v);
@@ -333,14 +346,16 @@ uint64_t frecpe64(Ctx& c, uint64_t v);
 uint32_t frsqrte32(Ctx& c, uint32_t v);
 uint64_t frsqrte64(Ctx& c, uint64_t v);
 template <class F> inline F fp_recps(Ctx& c, F a, F b) {
+    a = fp_neg(a);                           // the pseudocode negates op1 before any NaN processing
     F r; if (nan2(c, a, b, r)) return r;
     if ((std::isinf(a) && b == 0) || (a == 0 && std::isinf(b))) return F(2.0);
-    return fp_muladd<F>(c, F(2.0), fp_neg(a), b);
+    return fp_muladd<F>(c, F(2.0), a, b);
 }
 template <class F> inline F fp_rsqrts(Ctx& c, F a, F b) {
+    a = fp_neg(a);
     F r; if (nan2(c, a, b, r)) return r;
     if ((std::isinf(a) && b == 0) || (a == 0 && std::isinf(b))) return F(1.5);
-    F p = fp_muladd<F>(c, F(3.0), fp_neg(a), b);
+    F p = fp_muladd<F>(c, F(3.0), a, b);
     return std::isnan(p) ? p : F(p / F(2.0));   // exact: halving
 }
 // register access helpers for scalar FP
@@ -374,7 +389,7 @@ void simd_tbl(Ctx& c, bool q, unsigned len, bool tbx, unsigned rd, unsigned rn, 
 void simd_ldst_multi(Ctx& c, bool q, bool load, unsigned opcode, unsigned size, unsigned rt, uint64_t addr, uint32_t w);
 void simd_ldst_single(Ctx& c, bool q, bool load, unsigned R, unsigned opcode, unsigned S, unsigned size, unsigned rt, uint64_t addr, uint32_t w);
 void simd_crypto(Ctx& c, unsigned kind, unsigned size, unsigned opcode, unsigned rd, unsigned rn, unsigned rm, uint32_t w);
-unsigned simd_ldst_bytes(bool single, unsigned opcode, unsigned R, unsigned S, unsigned size, bool q);   // transfer size for post-index
+extern void (*g_fatal_hook)(const char*, uint32_t);   // test hook (must not return); null in production
 [[noreturn]] void fatal(const char* what, uint32_t word);
 
 } // namespace nxrt::ops

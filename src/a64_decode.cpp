@@ -1,4 +1,5 @@
 #include "nxrt/a64.hpp"
+#include "nxrt/portable.hpp"
 #include <cstdio>
 
 namespace a64 {
@@ -195,8 +196,8 @@ Insn ldst(uint32_t w, uint64_t pc) {
             if (sel == 3 && !i.load) return undef(w, pc);
             if (sel == 1 && (i.size & 1)) return undef(w, pc);
             if (sel == 2) {
-                if (i.size == 2 && i.sub) return undef(w, pc);   // dword lane: S must be 0
-                if (i.size == 1 || i.size == 3) return undef(w, pc);
+                if (i.size >= 2) return undef(w, pc);
+                if (i.size == 1 && i.sub) return undef(w, pc);   // dword lane: S must be 0
             }
             if (sel == 3 && i.size == 3 && i.sub) return undef(w, pc);
             return i;
@@ -210,14 +211,12 @@ Insn ldst(uint32_t w, uint64_t pc) {
         if (o2 == 0 && o1 == 0) {
             i.op = Op::LdStExcl; i.excl = 1;
             if (L) i.acq = o0; else i.rel = o0;
-            if (L && i.rm != 31) return undef(w, pc);
             return i;
         }
         if (o2 == 0 && o1 == 1) {
             if (size >= 2) {                // LDXP/STXP
                 i.op = Op::LdStExcl; i.excl = 1; i.pair = 1; i.size = size;
                 if (L) i.acq = o0; else i.rel = o0;
-                if (L && i.rm != 31) return undef(w, pc);
                 return i;
             }
             if (i.ra != 31) return undef(w, pc);        // CASP
@@ -226,7 +225,6 @@ Insn ldst(uint32_t w, uint64_t pc) {
             return i;
         }
         if (o2 == 1 && o1 == 0) {           // LDAR/STLR (and LORegion forms treated the same)
-            if (i.rm != 31 || i.ra != 31) return undef(w, pc);
             i.op = Op::LdStExcl; i.acq = L; i.rel = !L;
             return i;
         }
@@ -285,8 +283,8 @@ Insn ldst(uint32_t w, uint64_t pc) {
         }
         if (!bit(w, 21)) {
             uint32_t k = bits(w, 11, 10);
-            if (k == 2) return undef(w, pc);        // LDTR/STTR: unprivileged not supported
-            i.op = Op::LdStImm; i.mode = k == 0 ? 0 : k == 1 ? 1 : 2;
+            // LDTR/STTR (k == 2) behave like LDUR/STUR at EL0, the only level guest code runs at
+            i.op = Op::LdStImm; i.mode = k == 1 ? 1 : k == 3 ? 2 : 0;
             if (!V && size == 3 && opc == 2) { if (k == 0) { i.op = Op::Prefetch; return i; } return undef(w, pc); }
             if (!setsize(i)) return undef(w, pc);
             i.imm = sext(bits(w, 20, 12), 9);
@@ -394,8 +392,8 @@ Insn dp_reg(uint32_t w, uint64_t pc) {
         case 8: case 9: case 10: case 11: i.op = Op::ShiftVar; i.sub = opcode - 8; return i;
         default: break;
         }
-        if ((opcode & 0x38) == 0x10 && (opcode & 4) == 0) {      // crc32{b,h,w,x} / crc32c{...}
-            i.op = Op::Crc32; i.sub = opcode & 3; i.opc = (opcode >> 3) & 1;
+        if ((opcode & 0x38) == 0x10) {      // crc32{b,h,w,x} (0100xx) / crc32c{...} (0101xx)
+            i.op = Op::Crc32; i.sub = opcode & 3; i.opc = (opcode >> 2) & 1;
             if ((i.sub == 3) != (i.sf == 1)) return undef(w, pc);
             return i;
         }
@@ -404,13 +402,13 @@ Insn dp_reg(uint32_t w, uint64_t pc) {
     return undef(w, pc);
 }
 
-Insn fp_scalar(uint32_t w, uint64_t pc) {
+Insn fp_scalar_inner(uint32_t w, uint64_t pc) {
     Insn i = mk(Op::Undef, w, pc);
     i.rd = bits(w, 4, 0); i.rn = bits(w, 9, 5); i.rm = bits(w, 20, 16);
     i.ftype = bits(w, 23, 22); i.sf = bit(w, 31);
-    if (bits(w, 31, 29) != 0) return undef(w, pc);
+    if (bits(w, 30, 29) != 0) return undef(w, pc);
     if (bits(w, 28, 24) == 0x1F) {          // 3 source
-        if (i.ftype == 2 || i.ftype == 3) return undef(w, pc);
+        if (i.sf || i.ftype == 2 || i.ftype == 3) return undef(w, pc);
         i.op = Op::Fp3; i.ra = bits(w, 14, 10); i.sub = (bit(w, 21) << 1) | bit(w, 15);
         return i;
     }
@@ -447,8 +445,7 @@ Insn fp_scalar(uint32_t w, uint64_t pc) {
     if (bits(w, 13, 10) == 8) {             // compare
         if (bits(w, 15, 14) != 0 || bits(w, 2, 0) != 0 || i.sf) return undef(w, pc);
         i.op = Op::FpCmp; i.sig = bit(w, 4); i.sub = bit(w, 3);
-        if (i.sub && i.rm != 0) return undef(w, pc);
-        return i;
+                return i;
     }
     if (bits(w, 12, 10) == 4) {             // immediate
         if (bits(w, 9, 5) != 0 || i.sf) return undef(w, pc);
@@ -498,6 +495,14 @@ Insn fp_scalar(uint32_t w, uint64_t pc) {
     return undef(w, pc);
 }
 
+Insn fp_scalar(uint32_t w, uint64_t pc) {
+    Insn i = fp_scalar_inner(w, pc);
+    // half precision data processing needs FEAT_FP16; only moves, abs/neg and conversions are base ARMv8
+    if (i.op != Op::Undef && i.ftype == 3 && i.op != Op::FpMov && i.op != Op::FpCvtPrec && !(i.op == Op::Fp1 && i.sub != 3))
+        return undef(w, pc);
+    return i;
+}
+
 Insn simd(uint32_t w, uint64_t pc) {
     Insn i = mk(Op::Undef, w, pc);
     i.rd = bits(w, 4, 0); i.rn = bits(w, 9, 5); i.rm = bits(w, 20, 16);
@@ -513,6 +518,19 @@ Insn simd(uint32_t w, uint64_t pc) {
         return i; }
     if (m(0xFF3E0C00, 0x5E280800)) { i.op = Op::VCrypto; i.sub = 2; i.opcode = bits(w, 16, 12); i.q = 1;
         if (i.size != 0 || i.opcode > 2) return undef(w, pc); return i; }
+    // scalar forms (bits 31:30 = 01, 29 = U)
+    if ((w & 0xC0000000) == 0x40000000 && ((w & 0x1F000000) == 0x1E000000 || (w & 0x1F000000) == 0x1F000000)) {
+        i.scalar = 1; i.q = 1;
+        if (m(0xDFE08400, 0x5E000400)) { i.op = Op::VCopy; i.aux = bits(w, 20, 16); i.opcode = bits(w, 14, 11);
+            if (i.opcode != 0 || bit(w, 29)) return undef(w, pc); return i; }
+        if (m(0xDF200400, 0x5E200400)) { i.op = Op::VThreeSame; i.opcode = bits(w, 15, 11); return i; }
+        if (m(0xDF200C00, 0x5E200000)) { i.op = Op::VThreeDiff; i.opcode = bits(w, 15, 12); return i; }
+        if (m(0xDF3E0C00, 0x5E200800)) { i.op = Op::VTwoMisc; i.opcode = bits(w, 16, 12); return i; }
+        if (m(0xDF3E0C00, 0x5E300800)) { i.op = Op::VPairScalar; i.opcode = bits(w, 16, 12); return i; }
+        if (m(0xDF800400, 0x5F000400)) { i.op = Op::VShiftImm; i.aux = bits(w, 22, 16); i.opcode = bits(w, 15, 11); return i; }
+        if (m(0xDF000400, 0x5F000000)) { i.op = Op::VIndexed; i.opcode = bits(w, 15, 12);
+            i.aux = (bit(w, 11) << 2) | (bit(w, 21) << 1) | bit(w, 20); i.rm = bits(w, 19, 16); i.sub = bit(w, 20); return i; }
+    }
     // Advanced SIMD, vector
     if (!bit(w, 31)) {
         if (m(0x9FE08400, 0x0E000400)) {          // copy
@@ -527,7 +545,7 @@ Insn simd(uint32_t w, uint64_t pc) {
             if (i.opcode == 0 || i.opcode == 4) return undef(w, pc); return i; }
         if (m(0xBFE08400, 0x2E000000)) { i.op = Op::VExt; i.aux = bits(w, 14, 11); i.q = bit(w, 30);
             if (!i.q && (i.aux & 8)) return undef(w, pc); return i; }
-        if (m(0xBFE09C00, 0x0E000000)) { i.op = Op::VTbl; i.aux = bits(w, 14, 13); i.sub = bit(w, 12); return i; }
+        if (m(0xBFE08C00, 0x0E000000)) { i.op = Op::VTbl; i.aux = bits(w, 14, 13); i.sub = bit(w, 12); return i; }
         if (m(0x9FF80400, 0x0F000400)) { i.op = Op::VModImm; i.aux = bits(w, 15, 12); i.opcode = bit(w, 11);
             i.aux2 = (bits(w, 18, 16) << 5) | bits(w, 9, 5); i.rd = bits(w, 4, 0); i.rn = 0; return i; }
         if (m(0x9F800400, 0x0F000400)) { i.op = Op::VShiftImm; i.aux = bits(w, 22, 16); i.opcode = bits(w, 15, 11); return i; }
@@ -535,19 +553,6 @@ Insn simd(uint32_t w, uint64_t pc) {
             i.aux = (bit(w, 11) << 2) | (bit(w, 21) << 1) | bit(w, 20);      // H:L:M (M is also rm bit 4 for 16-bit)
             i.rm = bits(w, 19, 16); i.sub = bit(w, 20); return i; }
         return undef(w, pc);
-    }
-    // scalar forms (bits 31:30 = 01, 29 = U)
-    if ((w & 0xC0000000) == 0x40000000 && ((w & 0x1F000000) == 0x1E000000 || (w & 0x1F000000) == 0x1F000000)) {
-        i.scalar = 1; i.q = 1;
-        if (m(0xDFE08400, 0x5E000400)) { i.op = Op::VCopy; i.aux = bits(w, 20, 16); i.opcode = bits(w, 14, 11);
-            if (i.opcode != 0 || bit(w, 29)) return undef(w, pc); return i; }
-        if (m(0xDF200400, 0x5E200400)) { i.op = Op::VThreeSame; i.opcode = bits(w, 15, 11); return i; }
-        if (m(0xDF200C00, 0x5E200000)) { i.op = Op::VThreeDiff; i.opcode = bits(w, 15, 12); return i; }
-        if (m(0xDF3E0C00, 0x5E200800)) { i.op = Op::VTwoMisc; i.opcode = bits(w, 16, 12); return i; }
-        if (m(0xDF3E0C00, 0x5E300800)) { i.op = Op::VPairScalar; i.opcode = bits(w, 16, 12); return i; }
-        if (m(0xDF800400, 0x5F000400)) { i.op = Op::VShiftImm; i.aux = bits(w, 22, 16); i.opcode = bits(w, 15, 11); return i; }
-        if (m(0xDF000400, 0x5F000000)) { i.op = Op::VIndexed; i.opcode = bits(w, 15, 12);
-            i.aux = (bit(w, 11) << 2) | (bit(w, 21) << 1) | bit(w, 20); i.rm = bits(w, 19, 16); i.sub = bit(w, 20); return i; }
     }
     return undef(w, pc);
 }
@@ -557,7 +562,7 @@ Insn simd(uint32_t w, uint64_t pc) {
 bool decode_bitmask(unsigned N, unsigned immr, unsigned imms, unsigned datasize, uint64_t& out) {
     unsigned x = (N << 6) | ((~imms) & 0x3F);
     if (x == 0) return false;
-    int len = 31 - __builtin_clz(x);
+    int len = 31 - int(nxrt::clz32(x));
     if (len < 1) return false;
     unsigned esize = 1u << len;
     if (esize > datasize) return false;
@@ -575,7 +580,7 @@ Insn decode(uint32_t w, uint64_t pc) {
     uint32_t op0 = bits(w, 28, 25);
     switch (op0) {
     case 0: case 1: case 2: case 3: {
-        if (bits(w, 31, 25) == 0 ) { Insn i = mk(Op::Undef, w, pc); i.sub = 1; i.imm = bits(w, 15, 0); return i; }   // udf
+        if (bits(w, 31, 16) == 0) { Insn i = mk(Op::Undef, w, pc); i.sub = 1; i.imm = bits(w, 15, 0); return i; }   // udf
         return undef(w, pc);
     }
     case 8: case 9: return dp_imm(w, pc);
