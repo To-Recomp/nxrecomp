@@ -40,6 +40,7 @@ SamplerDesc desc_of(const SamplerBuilderData& b) {
 
 void texels(Ctx& c, bool write, bool strided) {
     auto o = obj_at<TextureObj>(c, c.x[0], T_Texture, write ? "nvnTextureWriteTexels" : "nvnTextureReadTexels");
+    if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] Texture%sTexels\n", write ? "Write" : "Read");
     ViewDesc v = read_view(c, c.x[1]);
     CopyRegion r = *gp<CopyRegion>(c, c.x[2]);
     uint64_t data = c.x[3], rs = strided ? c.x[4] : 0, is = strided ? c.x[5] : 0;
@@ -241,6 +242,7 @@ void register_textures(FnTable& t) {
         if (b->pool) { o->pool = obj_at<MemPool>(c, b->pool, T_MemoryPool, "nvnTextureInitialize"); o->offset = b->offset; }
         o->packaged = b->packaged; std::memcpy(o->packaged_layout, b->packaged_layout, 8);
         if (b->gl_name) nvn_fatal(c, "nvnTextureBuilderSetGLTextureName (GL interop) is not implemented");
+        if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] TextureInitialize %ux%u fmt 0x%x target %u levels %d flags 0x%x packaged %d size %llu\n", o->d.width, o->d.height, o->d.format, o->d.target, o->d.levels, o->d.flags, int(o->packaged), (unsigned long long)o->layout.total);
         make_obj(c, c.x[0], T_Texture, o);
         auto* r = gp<StorageRef>(c, c.x[0]); r->pool = b->pool; r->offset = b->offset; r->extra = o->layout.total; c.x[0] = 1; });
     FN("TextureFinalize") { release_obj(c, c.x[0], T_Texture, "nvnTextureFinalize"); });

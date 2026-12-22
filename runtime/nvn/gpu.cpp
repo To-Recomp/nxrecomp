@@ -313,7 +313,7 @@ void Gpu::host_to_texture(TextureObj& t, const ViewDesc& v, const CopyRegion& r,
 
 void Gpu::texture_to_host(TextureObj& t, const ViewDesc& v, const CopyRegion& r, uint8_t* dst, uint64_t row_stride, uint64_t image_stride) {
     uint32_t id = ensure_texture(t);
-    if (t.packaged && !t.uploaded) upload_guest_texture(t);
+    sync_guest_texture(t);
     const FormatInfo& fi = format_info(t.d.format);
     if (fi.compressed) die("reading back a compressed texture is not implemented");
     int level = (v.set_mask & 1) ? v.level_min : 0;
@@ -336,7 +336,29 @@ void Gpu::read_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, uin
 void Gpu::write_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, const uint8_t* src, uint64_t rs, uint64_t is) { host_to_texture(t, v, r, src, rs, is); }
 
 // Packaged textures: the game hands over block-linear data in a memory pool; de-swizzle it once, on first use.
-void Gpu::upload_guest_texture(TextureObj& t) {
+// Texture storage the game fills itself (it streams block-linear texels into the pool memory the texture lives in): signature of the bytes, re-uploaded
+// when it changes. Large storage is sampled (256 blocks of 64 bytes spread over it, first and last included).
+uint64_t Gpu::guest_signature(uint64_t base, uint64_t size) const {
+    uint64_t h = 1469598103934665603ull; bool any = false;
+    auto mix = [&](uint64_t off, uint64_t n) {
+        const uint8_t* p = mem + base + off;
+        for (uint64_t i = 0; i + 8 <= n; i += 8) { uint64_t w; std::memcpy(&w, p + i, 8); any |= w != 0; h = (h ^ w) * 1099511628211ull; }
+    };
+    if (size <= 16384) mix(0, size & ~7ull);
+    else for (int i = 0; i < 256; i++) mix((size - 64) / 255 * uint64_t(i) & ~7ull, 64);
+    return any ? (h | 1) : 0;                       // 0 = all sampled bytes are zero: nothing loaded yet
+}
+void Gpu::sync_guest_texture(TextureObj& t) {
+    if (t.host_authoritative) return;
+    uint64_t base = t.packaged ? t.packaged : (t.pool ? t.pool->addr + uint64_t(t.offset) : 0);
+    if (!base) return;
+    uint64_t sig = guest_signature(base, t.layout.total);
+    if (sig == t.guest_sig) return;
+    t.guest_sig = sig;
+    if (sig) upload_guest_texture(t, base);
+}
+
+void Gpu::upload_guest_texture(TextureObj& t, uint64_t base) {
     t.uploaded = true;
     const FormatInfo& fi = format_info(t.d.format);
     int layers = t.d.layers();
@@ -345,7 +367,7 @@ void Gpu::upload_guest_texture(TextureObj& t) {
         uint32_t wb = uint32_t(ceil_div64(L.w, fi.block_w)), hb = uint32_t(ceil_div64(L.h, fi.block_h));
         std::vector<uint8_t> lin(uint64_t(wb) * fi.bytes * hb * L.d);
         for (int layer = 0; layer < layers; layer++) {
-            const uint8_t* src = mem + t.packaged + uint64_t(layer) * t.layout.layer_stride + L.offset;
+            const uint8_t* src = mem + base + uint64_t(layer) * t.layout.layer_stride + L.offset;
             deswizzle_level(L, fi.bytes, wb, hb, L.d, src, lin.data());
             CopyRegion r{0, 0, 0, int(L.w), int(L.h), 1};
             ViewDesc v; v.set_mask = 1; v.level_min = int(li); v.level_count = 1;
@@ -354,12 +376,13 @@ void Gpu::upload_guest_texture(TextureObj& t) {
             host_to_texture(t, v, r, lin.data(), 0, 0);
         }
     }
+    t.host_authoritative = false;                     // an upload from guest memory does not make the host copy authoritative
     t.uploaded = true;
 }
 
 uint32_t Gpu::texture_for_view(TextureObj& t, const ViewDesc& v) {
     uint32_t base = ensure_texture(t);
-    if (t.packaged && !t.uploaded) upload_guest_texture(t);
+    sync_guest_texture(t);
     if (!(v.set_mask & 0x3F)) return base;
     const FormatInfo& fi = format_info(t.d.format);
     uint32_t fmt = (v.set_mask & 4) ? v.format : t.d.format;
@@ -468,6 +491,7 @@ void Gpu::apply_framebuffer() {
         gl_.glCreateFramebuffers(1, &fbo);
         auto attach = [&](RT& rt, uint32_t attach_point) {
             TextureObj& t = *rt.tex;
+            t.host_authoritative = true;                       // rendered into: guest memory no longer describes it
             int level = (rt.view.set_mask & 1) ? rt.view.level_min : 0;
             int layer = (rt.view.set_mask & 2) ? rt.view.layer_min : 0;
             if (target_layered(t.d.target)) gl_.glNamedFramebufferTextureLayer(fbo, attach_point, t.gl, level, layer);
@@ -739,7 +763,31 @@ void Gpu::copy_texture_to_texture(const Cmd& c) {
 
 // ---- command playback -----------------------------------------------------------------------------------------------------------------------
 void Gpu::run_list(std::shared_ptr<const CmdList> l) {
-    for (const Cmd& c : *l) exec(c);
+    uint32_t draws = 0, clears = 0, copies = 0;
+    for (const Cmd& c : *l) {
+        exec(c);
+        switch (c.op) {
+        case Op::DrawArrays: case Op::DrawElements: case Op::DrawArraysIndirect: case Op::DrawElementsIndirect: draws++; break;
+        case Op::ClearColor: case Op::ClearDepthStencil: case Op::ClearTexture: clears++; break;
+        case Op::CopyBufferToTexture: case Op::CopyTextureToTexture: copies++; break;
+        default: break;
+        }
+    }
+    if (nvn_.cfg.log) std::fprintf(stderr, "[nvn] list: %zu commands, %u draws, %u clears, %u copies\n", l->size(), draws, clears, copies);
+}
+
+// --log-nvn: per draw, the number of samples that passed (a draw with 0 wrote nothing) and the render-target size.
+void Gpu::trace_begin() {
+    if (!nvn_.cfg.log) return;
+    if (!trace_query_) gl_.glGenQueries(1, &trace_query_);
+    gl_.glBeginQuery(0x8914 /* GL_SAMPLES_PASSED */, trace_query_);
+}
+void Gpu::trace_end(const char* what, uint32_t mode, int count) {
+    if (!nvn_.cfg.log) return;
+    gl_.glEndQuery(0x8914);
+    GLuint n = 0; gl_.glGetQueryObjectuiv(trace_query_, 0x8866 /* GL_QUERY_RESULT */, &n);
+    const State& s = *st_;
+    std::fprintf(stderr, "[nvn]   %s mode %u count %d: %u samples passed, rt0 %s\n", what, mode, count, n, s.color_rt[0].tex ? "set" : "none");
 }
 
 void Gpu::exec(const Cmd& c) {
@@ -807,12 +855,16 @@ void Gpu::exec(const Cmd& c) {
     case Op::DrawArrays:
         if (!s.render_enable) break;
         apply_and_prepare_draw(false);
+        trace_begin();
         draw_arrays(c.u, int(c.a[0]), int(c.a[1]), int(c.a[3]), int(c.a[2]));
+        trace_end("DrawArrays", c.u, int(c.a[1]));
         check_gl("draw"); break;
     case Op::DrawElements:
         if (!s.render_enable) break;
         apply_and_prepare_draw(true);
+        trace_begin();
         draw_elements(c.u, uint32_t(c.a[4]), int(c.a[0]), c.a[1], int(c.a[2]), int(c.a[3] >> 32), int(uint32_t(c.a[3])));
+        trace_end("DrawElements", c.u, int(c.a[0]));
         check_gl("indexed draw"); break;
     case Op::DrawArraysIndirect: {
         if (!s.render_enable) break;

@@ -38,6 +38,9 @@ private:
     struct FboKey;
     void loop();
     void exec(const Cmd& c);
+    void trace_begin();
+    void trace_end(const char* what, uint32_t mode, int count);
+    uint32_t trace_query_ = 0;
     void apply_and_prepare_draw(bool indexed);
     void apply_fixed_state();
     void apply_framebuffer();
@@ -47,7 +50,9 @@ private:
     uint32_t link_program(ProgramObj& p);
     uint64_t stream_upload(const uint8_t* src, uint64_t size, uint64_t pad_to = 0);
     uint64_t upload_cached(uint64_t addr, uint64_t size, uint64_t pad_to = 0);
-    void upload_guest_texture(TextureObj& t);
+    void upload_guest_texture(TextureObj& t, uint64_t base);
+    void sync_guest_texture(TextureObj& t);
+    uint64_t guest_signature(uint64_t base, uint64_t size) const;
     void draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance);
     void draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance);
     void clear_color(int index, const uint32_t* bits, int mask, char kind);

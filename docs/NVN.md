@@ -42,7 +42,7 @@ Update/dirty rules (what the host reads from guest memory, and when):
 | data | rule |
 |---|---|
 | vertex/index buffers, uniform buffers, `UpdateUniformBuffer`, copies | read from guest memory when the command executes; one streaming upload per `(address, size)` and submitted list |
-| textures | **host objects only**: texels live in GL textures and are written by `CopyBufferToTexture`, `WriteTexels`, clears and rendering. The pool memory behind a texture is not read, except for *packaged* textures (`TextureBuilderSetPackagedTextureData`), whose block-linear data is de-swizzled once on first use |
+| textures | GL objects. The game streams block-linear texels straight into the pool memory a texture lives in (or gives packaged data), so on every use of a texture that was never rendered to or written through the API, a sampled signature of its guest storage (256 x 64 bytes) is compared; when it changed and is not all zero, the storage is de-swizzled and uploaded. Texels written through the API, clears, copies and rendering make the host copy authoritative and stop the guest sync |
 | `ReadTexels`, `CopyTextureToBuffer` | GL read-back into guest memory when executed |
 | events | the 32-bit value in pool memory is written/polled by the worker |
 
