@@ -246,6 +246,8 @@ struct ProcessConfig {
     bool headless = false;
     bool log_services = false;
     bool trace_svc = false;
+    std::vector<uint64_t> peek;    // guest addresses whose u64 value is printed with every thread dump (debugging)
+    int dump_seconds = 0;          // >0: print every thread's wait state every this many seconds
     int watchdog_seconds = 0;      // >0: dump every thread's state when no SVC happened for this long
     std::string name = "game";
     int language = 1;              // nn::settings language index (1 = en-US)

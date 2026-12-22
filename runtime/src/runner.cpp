@@ -28,6 +28,7 @@ const char* runner_usage() {
            "  --log-services   print every IPC request (service::command and result)\n"
            "  --trace-svc      print every supervisor call on entry and its result on return\n"
            "  --watchdog <s>   dump every thread's wait state when no supervisor call happened for <s> seconds\n"
+           "  --dump-threads <s> print every thread's wait state every <s> seconds\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
            "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
            "  --log-nvn        trace the NVN loader and device calls\n";
@@ -53,6 +54,8 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--watchdog") { std::string v; if (!val(v)) return false; o.cfg.watchdog_seconds = std::atoi(v.c_str()); }
         else if (a == "--screenshot") { std::string sec; if (!val(sec) || !val(o.cfg.screenshot_file)) return false; o.cfg.screenshot_sec = std::atof(sec.c_str()); if (o.cfg.screenshot_sec <= 0) o.cfg.screenshot_sec = 0.001; }
         else if (a == "--log-nvn") o.cfg.log_nvn = true;
+        else if (a == "--dump-threads") { std::string v; if (!val(v)) return false; o.cfg.dump_seconds = std::atoi(v.c_str()); }
+        else if (a == "--peek") { std::string v; if (!val(v)) return false; o.cfg.peek.push_back(std::strtoull(v.c_str(), nullptr, 16)); }
         else if (a == "--headless") o.cfg.headless = true;
         else if (a == "--log-services") o.cfg.log_services = true;
         else if (a == "--trace-svc") o.cfg.trace_svc = true;

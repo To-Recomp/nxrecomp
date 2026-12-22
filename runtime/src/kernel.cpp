@@ -294,10 +294,10 @@ KThread* Process::start_main_thread(uint64_t entry, uint64_t x0) {
 
 int Process::run() {
     start_main_thread(entry_pc, 0);
-    if (cfg.watchdog_seconds > 0) {
+    if (cfg.watchdog_seconds > 0 || cfg.dump_seconds > 0) {
         watchdog_ = std::thread([this] {
             uint64_t last = svc_count_.load();
-            int idle = 0;
+            int idle = 0, ticks = 0;
             std::unique_lock<std::mutex> lk(lock);
             while (!exited_) {
                 exit_cv.wait_for(lk, std::chrono::seconds(1));
@@ -305,7 +305,14 @@ int Process::run() {
                 uint64_t now = svc_count_.load();
                 idle = now == last ? idle + 1 : 0;
                 last = now;
-                if (idle == cfg.watchdog_seconds) {
+                if (cfg.dump_seconds > 0 && (++ticks % cfg.dump_seconds) == 0) {
+                    lk.unlock();
+                    std::string pk;
+                    for (uint64_t a : cfg.peek) { char b[96]; uint64_t v = mem.is_mapped(a, 8) ? mem.read<uint64_t>(a) : ~0ull; std::snprintf(b, sizeof b, "  [0x%" PRIx64 "] = 0x%" PRIx64 "\n", a, v); pk += b; }
+                    log("threads", "state after %d s:\n%s%s", ticks, dump_threads().c_str(), pk.c_str());
+                    lk.lock();
+                }
+                if (cfg.watchdog_seconds > 0 && idle == cfg.watchdog_seconds) {
                     lk.unlock();
                     log("watchdog", "no supervisor call for %d s; threads:\n%s", idle, dump_threads().c_str());
                     lk.lock();
@@ -400,7 +407,13 @@ Result Process::wait_sync(KThread& t, const uint32_t* hs, uint32_t n, int64_t ti
 }
 
 Result Process::sleep(KThread& t, int64_t ns) {
-    if (ns <= 0) { std::this_thread::yield(); return rc::Success; }
+    if (ns <= 0) {
+        // Yield (0, -1, -2). A bare std::this_thread::yield returns at once while the caller re-takes its user-mode lock,
+        // starving the thread that waits for it (the kernel would run that thread on the core): give up the time slice for
+        // a moment so other guest threads really get to run.
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+        return rc::Success;
+    }
     Deadline dl(ns);
     Lk lk(lock);
     t.wait = WaitKind::Sleep; t.woken = false;
