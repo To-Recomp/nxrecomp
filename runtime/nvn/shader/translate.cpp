@@ -487,7 +487,11 @@ void Translator::run() {
     }
     if (!done) fail("no unconditional EXIT within 128 KiB of code");
     out_.source = assemble();
-    for (const Tex& t : texs_) out_.textures.push_back({uint32_t(t.idx), t.samp < 0 ? 0xFFFFFFFFu : uint32_t(t.samp)});
+    // The driver's c[2] table holds 41 combined-texture slots before the separate-texture slots (observed in every shipped shader: the first separate
+    // texture is read at byte 0x20 + 8*41, the first separate sampler at 0x420 + 8*41); bindings from nvnCommandBufferBindSeparate* start there.
+    constexpr int kSeparateBase = 41;
+    auto sep = [](int i) { return uint32_t(i >= kSeparateBase ? i - kSeparateBase : i); };
+    for (const Tex& t : texs_) out_.textures.push_back({sep(t.idx), t.samp < 0 ? 0xFFFFFFFFu : sep(t.samp)});
 }
 
 } // namespace
