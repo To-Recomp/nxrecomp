@@ -120,6 +120,14 @@ bool RomFsImage::build(const fs::path& root, std::string& err) {
     return true;
 }
 
+std::string RomFsImage::describe(uint64_t off) const {
+    if (off < data_off_) return "romfs metadata";
+    uint64_t rel = off - data_off_;
+    for (const auto& f : files_)
+        if (rel >= f.off && rel < f.off + ((f.size + 0xF) & ~uint64_t(0xF))) return f.path.filename().string() + "+0x" + [&] { char b[32]; std::snprintf(b, sizeof b, "%llx", (unsigned long long)(rel - f.off)); return std::string(b); }();
+    return "past end";
+}
+
 RomFsImage::~RomFsImage() { if (cur_) std::fclose(cur_); }
 
 size_t RomFsImage::read(uint64_t off, void* dst, size_t n) {

@@ -29,6 +29,7 @@ public:
         if (len > o.size) len = o.size;
         if (off + len > img_->size()) return kOutOfRange;
         size_t got = img_->read(off, o.p, size_t(len));
+        if (proc.cfg.log_services) proc.log("fs", "storage read off=0x%llx len=0x%llx -> %zu (%s)", (unsigned long long)off, (unsigned long long)len, got, img_->describe(off).c_str());
         if (got < len) std::memset(o.p + got, 0, size_t(len) - got);
         return 0;
     }
@@ -43,7 +44,9 @@ std::string path_from_buf(IpcCall& c, size_t i = 0) {
     BufRef b = c.in_buf(i);
     if (!b) c.proc.fatal("fs command %u: missing path buffer", c.cmd_id);
     size_t n = 0; while (n < b.size && b.p[n]) n++;
-    return std::string(reinterpret_cast<const char*>(b.p), n);
+    std::string path(reinterpret_cast<const char*>(b.p), n);
+    if (c.proc.cfg.log_services) c.proc.log("fs", "  path[%zu] = '%s'", i, path.c_str());
+    return path;
 }
 
 struct HostFs {

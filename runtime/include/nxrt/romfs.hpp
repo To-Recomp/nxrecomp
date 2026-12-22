@@ -27,11 +27,14 @@ public:
     uint64_t size() const { return total_; }
     // Read up to n bytes at `offset` (short only at the end of the image). Returns bytes read.
     size_t read(uint64_t offset, void* dst, size_t n);
+    // Name of the file (or 'metadata') containing the image offset, for diagnostics.
+    std::string describe(uint64_t offset) const;
     size_t file_count() const { return files_.size(); }
     static uint32_t table_size(uint32_t entries);   // number of hash buckets for `entries` entries
     static uint32_t hash(uint32_t parent, const char* name, size_t len);
 private:
     struct File { std::filesystem::path path; uint64_t off, size; };
+    // (declaration order matters for describe)
     std::vector<uint8_t> meta_;     // everything before the data area
     std::vector<File> files_;       // ordered by data offset
     uint64_t data_off_ = 0, total_ = 0;
