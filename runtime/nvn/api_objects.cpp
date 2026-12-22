@@ -74,8 +74,8 @@ void register_device(FnTable& t) {
     FN("DeviceGetTextureHandle") { c.x[0] = (uint64_t(U(c, 2)) << 20) | (U(c, 1) & 0xFFFFF); });
     FN("DeviceGetTexelFetchHandle") { c.x[0] = U(c, 1) & 0xFFFFF; });
     FN("DeviceGetImageHandle") { c.x[0] = U(c, 1) & 0xFFFFF; });
-    FN("DeviceGetSeparateTextureHandle") { c.x[0] = U(c, 1); });
-    FN("DeviceGetSeparateSamplerHandle") { c.x[0] = U(c, 1); });
+    FN("DeviceGetSeparateTextureHandle") { c.x[0] = U(c, 1) & 0xFFFFF; });
+    FN("DeviceGetSeparateSamplerHandle") { c.x[0] = uint64_t(U(c, 1) & 0xFFFFF) << 20; });
     FN("DeviceInstallDebugCallback") {});
     FN("DeviceGenerateDebugDomainId") { c.x[0] = nvn_of(c).next_debug_domain++; });
     FN("DeviceSetWindowOriginMode") { nvn_of(c).device->window_origin = U(c, 1); });

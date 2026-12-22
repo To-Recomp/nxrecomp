@@ -27,10 +27,15 @@ public:
 };
 
 // A shader stage translated to GLSL 4.5 (separable program conventions, see docs/NVN.md).
+struct TextureBinding {
+    uint32_t index = 0;                        // NVN texture binding index (nvnCommandBufferBindTexture / BindSeparateTexture)
+    uint32_t sampler_index = 0;                // NVN separate-sampler binding index (0 and 'index' when the handle is combined)
+};
 struct StageGlsl {
     uint32_t stage = 0;                        // NVNshaderStage
     std::string source;
-    uint32_t ubo_vec4[16] = {};                // vec4 count of each declared uniform block (0 = not declared)
+    uint32_t ubo_vec4[16] = {};                // vec4 count of each declared uniform block (0 = not declared); binding = stage * 16 + index
+    std::vector<TextureBinding> textures;      // sampler k of the stage uses GL texture unit stage * 16 + k
 };
 // Turns the shader data the game passed to nvnProgramSetShaders into GLSL. `data` is the GPU address (== guest address) of the
 // compiled shader, `control` the guest address of its control section. Returns false with `error` when the shader cannot be

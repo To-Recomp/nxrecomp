@@ -10,7 +10,7 @@ namespace nxrt::nvn {
 enum class Op : uint16_t {
     // state
     BindBlend, BindChannelMask, BindColor, BindMultisample, BindPolygon, BindDepthStencil, BindVertexAttrib, BindVertexStream,
-    BindProgram, BindVertexBuffers, BindUniformBuffers, BindStorageBuffers, BindTextures, SetPrimitiveRestart,
+    BindProgram, BindVertexBuffers, BindUniformBuffers, BindStorageBuffers, BindTextures, BindSamplers, SetPrimitiveRestart,
     SetViewports, SetScissors, SetDepthRanges, SetDepthBounds, SetStencilValueMask, SetStencilMask, SetStencilRef, SetBlendColor,
     SetPointSize, SetLineWidth, SetPolygonOffsetClamp, SetAlphaRef, SetSampleMask, SetRasterizerDiscard, SetDepthClamp,
     SetRenderTargets, SetTexturePool, SetSamplerPool, SetShaderScratch, SetRenderEnable,

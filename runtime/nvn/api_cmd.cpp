@@ -111,6 +111,14 @@ void register_state_binds(FnTable& t) {
     FN("CommandBufferBindTextures") {
         REC(BindTextures, "BindTextures"); m.u = U(c, 1); m.a[0] = c.x[2]; int n = I(c, 3);
         for (int i = 0; i < n; i++) m.v.push_back(*gp<uint64_t>(c, c.x[4] + 8u * uint64_t(i))); });
+    FN("CommandBufferBindSeparateTexture") { REC(BindTextures, "BindSeparateTexture"); m.u = U(c, 1); m.a[0] = c.x[2]; m.a[1] = 1; m.v = {c.x[3]}; });
+    FN("CommandBufferBindSeparateTextures") {
+        REC(BindTextures, "BindSeparateTextures"); m.u = U(c, 1); m.a[0] = c.x[2]; m.a[1] = 1; int n = I(c, 3);
+        for (int i = 0; i < n; i++) m.v.push_back(*gp<uint64_t>(c, c.x[4] + 8u * uint64_t(i))); });
+    FN("CommandBufferBindSeparateSampler") { REC(BindSamplers, "BindSeparateSampler"); m.u = U(c, 1); m.a[0] = c.x[2]; m.v = {c.x[3]}; });
+    FN("CommandBufferBindSeparateSamplers") {
+        REC(BindSamplers, "BindSeparateSamplers"); m.u = U(c, 1); m.a[0] = c.x[2]; int n = I(c, 3);
+        for (int i = 0; i < n; i++) m.v.push_back(*gp<uint64_t>(c, c.x[4] + 8u * uint64_t(i))); });
     FN("CommandBufferSetPrimitiveRestart") { REC(SetPrimitiveRestart, "SetPrimitiveRestart"); m.u = c.x[1] & 1; m.a[0] = c.x[2]; });
     FN("CommandBufferSetViewport") {
         REC(SetViewports, "SetViewport"); m.a[0] = 0;

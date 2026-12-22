@@ -1,54 +1,10 @@
 // NVN end to end through the guest-callable function table: objects, command recording, playback on an OpenGL context and
 // read-back. Expected pixel values are computed by hand (see each case). Skips (exit 77) when no OpenGL 4.5 context exists.
-#include "fixture.hpp"
-#include "nxrt/nvn.hpp"
-#include "nxrt/rt.hpp"
-#include "nvn_state.hpp"
-#include <array>
-#include <cmath>
-#include <cstring>
+#include "nvn_harness.hpp"
 
-using namespace nxt;
-using namespace nxrt;
-using namespace nxrt::nvn;
+using namespace nvt;
 
 namespace {
-
-struct Guest {
-    Fix f;
-    Ctx c{};
-    uint64_t bump = 0;
-    Nvn* n = nullptr;
-    GeneratedExport exp[1] = {{"nvnBootstrapLoader", 0x1000}};
-    GeneratedProgram prog{0, nullptr, 1, exp, 0};
-    std::vector<uint8_t> frame_px; uint32_t fw = 0, fh = 0; int frames = 0;
-    struct Cap : Presenter {
-        Guest* g; explicit Cap(Guest* g_) : g(g_) {}
-        void present(const Frame& fr) override { g->fw = fr.width; g->fh = fr.height; g->frame_px.assign(fr.rgba, fr.rgba + size_t(fr.width) * fr.height * 4); g->frames++; }
-    };
-
-    explicit Guest(ShaderCompiler comp) {
-        bump = f.heap(0x800000);
-        c.mem = f.p->mem.base(); c.rt = f.tmain;
-        Config cfg; cfg.shader_compiler = std::move(comp); cfg.presenter = std::make_shared<Cap>(this);
-        std::string err;
-        if (!install(*f.p, prog, std::move(cfg), err)) { std::fprintf(stderr, "install: %s\n", err.c_str()); std::exit(2); }
-        n = &f.p->ext<Nvn>("nvn");
-    }
-    uint64_t alloc(uint64_t size, uint64_t align = 0x1000) { bump = (bump + align - 1) & ~(align - 1); uint64_t a = bump; bump += size; return a; }
-    uint8_t* h(uint64_t a) { return c.mem + a; }
-    template <class T> T* P(uint64_t a) { return reinterpret_cast<T*>(c.mem + a); }
-    uint64_t str(const char* s) { uint64_t a = alloc(std::strlen(s) + 1, 8); std::strcpy(reinterpret_cast<char*>(h(a)), s); return a; }
-    uint64_t call(const char* name, std::initializer_list<uint64_t> xs = {}, std::initializer_list<float> fs = {}) {
-        uint64_t a = n->proc_address(name);
-        if (!a) { std::fprintf(stderr, "no NVN function %s\n", name); g_failures++; return 0; }
-        std::memset(c.x, 0, sizeof c.x);
-        int i = 0; for (uint64_t x : xs) c.x[i++] = x;
-        i = 0; for (float x : fs) { c.v[i].u64[0] = 0; c.v[i].f32[0] = x; i++; }
-        nxrt_dispatch(c, a);
-        return c.x[0];
-    }
-};
 
 constexpr uint64_t kVS = 1, kFS_UBO = 2, kFS_TEX = 3, kVS_TEX = 4;
 bool test_compiler(const uint8_t*, const ShaderSource& s, StageGlsl& out, std::string& err) {
@@ -60,7 +16,7 @@ bool test_compiler(const uint8_t*, const ShaderSource& s, StageGlsl& out, std::s
     case kVS: out.stage = NVN_SHADER_STAGE_VERTEX; out.source = vs; return true;
     case kVS_TEX: out.stage = NVN_SHADER_STAGE_VERTEX; out.source = vs_tex; return true;
     case kFS_UBO: out.stage = NVN_SHADER_STAGE_FRAGMENT; out.source = fs_ubo; out.ubo_vec4[0] = 1; return true;
-    case kFS_TEX: out.stage = NVN_SHADER_STAGE_FRAGMENT; out.source = fs_tex; return true;
+    case kFS_TEX: out.stage = NVN_SHADER_STAGE_FRAGMENT; out.source = fs_tex; out.textures.push_back({0, 0xFFFFFFFFu}); return true;
     }
     err = "unknown test shader"; return false;
 }

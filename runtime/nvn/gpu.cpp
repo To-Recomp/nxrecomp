@@ -89,7 +89,7 @@ struct Gpu::State {
     VertexAttribData attr[16]{}; bool attr_on[16]{};
     VertexStreamData stream[16]{};
     Range vbuf[16]{}; Range ubo[5][16]{};
-    uint64_t tex_handle[5][32]{}; bool tex_on[5][32]{};
+    uint64_t tex_handle[5][128]{}, samp_handle[5][128]{};
     std::shared_ptr<ProgramObj> prog[5];
     float vp[16][4]{}; bool vp_set = false; int vp_count = 1;
     int sc[16][4]{}; bool sc_set = false;
@@ -615,21 +615,25 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
             }
         }
     }
-    // textures
+    // textures: the shader reads handles from the stage's c[2] table, i.e. whatever BindTexture / BindSeparateTexture / BindSeparateSampler stored
     for (uint32_t st = 0; st < 5; st++) {
         if (!s.prog[st]) continue;
-        for (uint32_t i = 0; i < 16; i++) {
-            uint32_t unit = st * 16 + i;
-            if (!s.tex_on[st][i] || !s.tex_pool) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
-            uint64_t h = s.tex_handle[st][i];
-            uint32_t tid = uint32_t(h & 0xFFFFF), sid = uint32_t(h >> 20);
-            std::shared_ptr<TextureObj> tex; ViewDesc view;
-            { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
-            if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
-            gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
-            SamplerDesc sd; bool ok = false;
-            if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
-            gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
+        for (const StageGlsl& sg : s.prog[st]->glsl) {
+            if (sg.stage != st) continue;
+            for (size_t k = 0; k < sg.textures.size(); k++) {
+                uint32_t unit = st * 16 + uint32_t(k);
+                const TextureBinding& tb = sg.textures[k];
+                if (tb.index >= 128 || (tb.sampler_index != 0xFFFFFFFFu && tb.sampler_index >= 128)) die("texture binding index %u/%u out of range", tb.index, tb.sampler_index);
+                uint64_t h = s.tex_handle[st][tb.index] | (tb.sampler_index == 0xFFFFFFFFu ? 0 : s.samp_handle[st][tb.sampler_index]);
+                uint32_t tid = uint32_t(h & 0xFFFFF), sid = uint32_t(h >> 20);
+                std::shared_ptr<TextureObj> tex; ViewDesc view;
+                if (s.tex_pool) { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
+                if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
+                gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
+                SamplerDesc sd; bool ok = false;
+                if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
+                gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
+            }
         }
     }
 }
@@ -738,7 +742,21 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindVertexBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16) s.vbuf[idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
     case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 5) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
     case Op::BindStorageBuffers: die("storage buffers (shader storage blocks) are not implemented");
-    case Op::BindTextures: for (size_t i = 0; i < c.v.size(); i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 32 && c.u < 5) { s.tex_handle[c.u][idx] = c.v[i]; s.tex_on[c.u][idx] = true; } } break;
+    case Op::BindTextures:
+        for (size_t i = 0; i < c.v.size(); i++) {
+            uint32_t idx = uint32_t(c.a[0] + i);
+            if (idx >= 128 || c.u >= 5) die("texture binding %u of stage %u out of range", idx, c.u);
+            s.tex_handle[c.u][idx] = c.v[i];
+            if (!c.a[1]) s.samp_handle[c.u][idx] = 0;              // a combined handle carries its sampler; a separate texture keeps the bound sampler
+        }
+        break;
+    case Op::BindSamplers:
+        for (size_t i = 0; i < c.v.size(); i++) {
+            uint32_t idx = uint32_t(c.a[0] + i);
+            if (idx >= 128 || c.u >= 5) die("sampler binding %u of stage %u out of range", idx, c.u);
+            s.samp_handle[c.u][idx] = c.v[i];
+        }
+        break;
     case Op::SetPrimitiveRestart: s.prim_restart = c.u; s.restart_index = uint32_t(c.a[0]); break;
     case Op::SetViewports: {
         for (size_t i = 0; i * 4 + 3 < c.v.size(); i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx >= 16) break; for (int k = 0; k < 4; k++) { uint32_t b = uint32_t(c.v[i * 4 + k]); std::memcpy(&s.vp[idx][k], &b, 4); } s.vp_count = std::max<int>(s.vp_count, int(idx) + 1); }

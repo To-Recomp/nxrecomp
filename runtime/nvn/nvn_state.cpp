@@ -8,6 +8,7 @@
 #include "gpu.hpp"
 #include "nxrt/rt.hpp"
 #include "png.hpp"
+#include "shader/translate.hpp"
 
 namespace nxrt::nvn {
 
@@ -105,6 +106,7 @@ bool install(Process& p, const GeneratedProgram& prog, Config cfg, std::string& 
     if (!addr) { err = "the program exports no nvnBootstrapLoader"; return false; }
     if (cfg.screenshot_after > 0 && !cfg.screenshot_file.empty())
         cfg.presenter = std::make_shared<ScreenshotPresenter>(cfg.presenter, cfg.screenshot_after, cfg.screenshot_file);
+    if (!cfg.shader_compiler) cfg.shader_compiler = &translate_maxwell;
     Nvn& n = p.ext<Nvn>("nvn");
     n.cfg = std::move(cfg);
     n.table.add("nvnBootstrapLoader", &bootstrap_loader);
