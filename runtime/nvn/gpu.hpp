@@ -1,0 +1,81 @@
+// The GPU: a worker thread that owns the OpenGL context and plays back submitted command lists.
+#pragma once
+#include <deque>
+#include <functional>
+#include <future>
+#include <map>
+#include <set>
+#include <thread>
+#include "gl_api.hpp"
+#include "gl_context.hpp"
+#include "nvn_state.hpp"
+
+namespace nxrt::nvn {
+
+class Gpu {
+public:
+    explicit Gpu(Nvn& n);
+    ~Gpu();
+    bool start(std::string& err);                 // creates the context on the worker thread
+    void post(std::function<void()> f);           // runs after everything posted before
+    void finish();                                // blocks until the worker has run everything posted so far
+    void run_list(std::shared_ptr<const CmdList> l);          // GPU thread: execute a recorded list
+    void present(std::shared_ptr<WindowObj> w, int index, int interval);   // GPU thread
+    // GPU thread only
+    void read_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, uint8_t* dst, uint64_t row_stride, uint64_t image_stride);
+    void write_texels(TextureObj& t, const ViewDesc& v, const CopyRegion& r, const uint8_t* src, uint64_t row_stride, uint64_t image_stride);
+    static void retire_texture(uint32_t gl);      // any thread: delete a GL texture on the worker later
+    static void retire_program(uint32_t gl);
+    const gl::Api& api() const { return gl_; }
+    uint64_t frames_presented() const { return frames_; }
+    uint8_t* mem;
+    void begin_submit() { st_cache_clear(); }
+
+private:
+    struct Range { uint64_t addr = 0, size = 0; };
+    struct RT { std::shared_ptr<TextureObj> tex; ViewDesc view; };
+    struct State;
+    struct FboKey;
+    void loop();
+    void exec(const Cmd& c);
+    void apply_and_prepare_draw(bool indexed);
+    void apply_fixed_state();
+    void apply_framebuffer();
+    uint32_t ensure_texture(TextureObj& t);
+    uint32_t texture_for_view(TextureObj& t, const ViewDesc& v);
+    uint32_t sampler_for(const SamplerDesc& d);
+    uint32_t link_program(ProgramObj& p);
+    uint64_t stream_upload(const uint8_t* src, uint64_t size, uint64_t pad_to = 0);
+    uint64_t upload_cached(uint64_t addr, uint64_t size, uint64_t pad_to = 0);
+    void upload_guest_texture(TextureObj& t);
+    void draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance);
+    void draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance);
+    void clear_color(int index, const uint32_t* bits, int mask, char kind);
+    void copy_buffer_to_texture(const Cmd& c);
+    void copy_texture_to_buffer(const Cmd& c);
+    void copy_texture_to_texture(const Cmd& c);
+    void host_to_texture(TextureObj& t, const ViewDesc& v, const CopyRegion& r, const uint8_t* src, uint64_t row_stride, uint64_t image_stride);
+    void texture_to_host(TextureObj& t, const ViewDesc& v, const CopyRegion& r, uint8_t* dst, uint64_t row_stride, uint64_t image_stride);
+    void st_cache_clear();
+    void check_gl(const char* what);
+    [[noreturn]] void die(const char* fmt, ...) NVN_PRINTF(2, 3);
+
+    Nvn& nvn_;
+    std::unique_ptr<gl::Context> ctx_;
+    gl::Api gl_;
+    std::thread th_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<std::function<void()>> q_;
+    bool stop_ = false;
+    std::promise<std::string> started_;
+    std::atomic<uint64_t> frames_{0};
+    std::chrono::steady_clock::time_point t0_, next_present_;
+    bool screenshot_done_ = false;
+    std::unique_ptr<State> st_;
+    uint32_t ubo_align_ = 256, max_ubo_bindings_ = 36;
+    bool astc_ = false, anisotropy_ = false;
+    friend struct TextureObjAccess;
+};
+
+} // namespace nxrt::nvn

@@ -85,7 +85,9 @@ enum : GLenum {
     GL_FIRST_VERTEX_CONVENTION = 0x8E4D, GL_LAST_VERTEX_CONVENTION = 0x8E4E,
     GL_ALL_BARRIER_BITS = 0xFFFFFFFFu, GL_TEXTURE_FETCH_BARRIER_BIT = 0x8, GL_SHADER_IMAGE_ACCESS_BARRIER_BIT = 0x20, GL_FRAMEBUFFER_BARRIER_BIT = 0x400,
     GL_ELEMENT_ARRAY_BARRIER_BIT = 2, GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT = 1, GL_UNIFORM_BARRIER_BIT = 4, GL_SHADER_STORAGE_BARRIER_BIT = 0x2000,
-    GL_NO_ERROR = 0,
+    GL_NO_ERROR = 0, GL_PROGRAM_SEPARABLE = 0x8258, GL_VERTEX_SHADER_BIT = 1, GL_FRAGMENT_SHADER_BIT = 2, GL_GEOMETRY_SHADER_BIT = 4,
+    GL_TESS_CONTROL_SHADER_BIT = 8, GL_TESS_EVALUATION_SHADER_BIT = 0x10, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34,
+    GL_MAX_UNIFORM_BUFFER_BINDINGS = 0x8A2F, GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS = 0x8B4D,
     GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
 };
 
@@ -111,7 +113,7 @@ enum : GLenum {
     X(GLuint, glCreateProgram, ()) X(void, glAttachShader, (GLuint, GLuint)) X(void, glLinkProgram, (GLuint)) \
     X(void, glGetProgramiv, (GLuint, GLenum, GLint*)) X(void, glGetProgramInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*)) \
     X(void, glUseProgram, (GLuint)) X(void, glDeleteShader, (GLuint)) X(void, glDeleteProgram, (GLuint)) \
-    X(void, glCreateTextures, (GLenum, GLsizei, GLuint*)) X(void, glDeleteTextures, (GLsizei, const GLuint*)) \
+    X(void, glCreateTextures, (GLenum, GLsizei, GLuint*)) X(void, glGenTextures, (GLsizei, GLuint*)) X(void, glDeleteTextures, (GLsizei, const GLuint*)) \
     X(void, glTextureStorage1D, (GLuint, GLsizei, GLenum, GLsizei)) X(void, glTextureStorage2D, (GLuint, GLsizei, GLenum, GLsizei, GLsizei)) \
     X(void, glTextureStorage3D, (GLuint, GLsizei, GLenum, GLsizei, GLsizei, GLsizei)) \
     X(void, glTextureStorage2DMultisample, (GLuint, GLsizei, GLenum, GLsizei, GLsizei, GLboolean)) \
@@ -153,6 +155,10 @@ enum : GLenum {
     X(void, glTextureView, (GLuint, GLenum, GLuint, GLenum, GLuint, GLuint, GLuint, GLuint)) \
     X(void, glTextureBuffer, (GLuint, GLenum, GLuint)) X(void, glBindImageTexture, (GLuint, GLuint, GLint, GLboolean, GLint, GLenum, GLenum)) \
     X(void, glGetUniformiv, (GLuint, GLint, GLint*)) X(GLint, glGetUniformLocation, (GLuint, const GLchar*)) X(void, glUniform1i, (GLint, GLint)) \
+    X(void, glCreateProgramPipelines, (GLsizei, GLuint*)) X(void, glDeleteProgramPipelines, (GLsizei, const GLuint*)) X(void, glBindProgramPipeline, (GLuint)) \
+    X(void, glUseProgramStages, (GLuint, GLbitfield, GLuint)) X(void, glProgramParameteri, (GLuint, GLenum, GLint)) \
+    X(void, glClearTexSubImage, (GLuint, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void*)) \
+    X(void, glGetQueryiv, (GLenum, GLenum, GLint*)) \
     X(void, glDepthBoundsEXT, (GLdouble, GLdouble))
 
 #define X(ret, name, params) using PFN_##name = ret (NXGL_CALL*) params;

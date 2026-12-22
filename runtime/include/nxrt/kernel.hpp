@@ -250,6 +250,11 @@ struct ProcessConfig {
     std::string name = "game";
     int language = 1;              // nn::settings language index (1 = en-US)
     int region = 1;                // 0 Japan, 1 USA, 2 Europe
+    // NVN (graphics) back end: see nxrt/nvn.hpp
+    std::vector<std::string> nvn_shader_libs;   // NV_gpu_program5 shader libraries of the game (--nvn-shader-db)
+    double screenshot_sec = 0;                  // --screenshot SEC FILE: save the first frame presented after SEC seconds
+    std::string screenshot_file;
+    bool log_nvn = false;                       // --log-nvn
 };
 
 class Process {

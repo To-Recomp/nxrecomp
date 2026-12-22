@@ -41,6 +41,9 @@ else()
   target_compile_options(nxrt_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+add_subdirectory(nvn)
+target_link_libraries(nxrt_runtime PUBLIC nxrt_nvn)
+
 # nso-info (root CMakeLists) also prints main.npdm
 target_sources(nso-info PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/npdm.cpp)
 target_include_directories(nso-info PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

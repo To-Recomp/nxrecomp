@@ -1,4 +1,5 @@
 #include "nxrt/runner.hpp"
+#include "nxrt/nvn.hpp"
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +28,10 @@ const char* runner_usage() {
            "  --log-services   print every IPC request (service::command and result)\n"
            "  --trace-svc      print every supervisor call on entry and its result on return\n"
            "  --watchdog <s>   dump every thread's wait state when no supervisor call happened for <s> seconds\n"
-           "  --program <lib>  generated program library exporting nxrt_program_entry()\n";
+           "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
+           "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
+           "  --nvn-shader-db <file>  NV_gpu_program5 shader library of the game (repeatable)\n"
+           "  --log-nvn        trace the NVN loader and device calls\n";
 }
 
 static int language_index(const std::string& v, std::string& err) {
@@ -48,6 +52,9 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--program") { if (!val(o.program)) return false; }
         else if (a == "--language") { std::string v; if (!val(v)) return false; o.cfg.language = language_index(v, err); if (o.cfg.language < 0) return false; }
         else if (a == "--watchdog") { std::string v; if (!val(v)) return false; o.cfg.watchdog_seconds = std::atoi(v.c_str()); }
+        else if (a == "--screenshot") { std::string sec; if (!val(sec) || !val(o.cfg.screenshot_file)) return false; o.cfg.screenshot_sec = std::atof(sec.c_str()); if (o.cfg.screenshot_sec <= 0) o.cfg.screenshot_sec = 0.001; }
+        else if (a == "--nvn-shader-db") { std::string f; if (!val(f)) return false; o.cfg.nvn_shader_libs.push_back(f); }
+        else if (a == "--log-nvn") o.cfg.log_nvn = true;
         else if (a == "--headless") o.cfg.headless = true;
         else if (a == "--log-services") o.cfg.log_services = true;
         else if (a == "--trace-svc") o.cfg.trace_svc = true;
@@ -128,6 +135,15 @@ int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
     if (!p.load(prog, err)) { std::fprintf(stderr, "[nxrt] cannot load the program: %s\n", err.c_str()); return 2; }
     if (p.cfg.save_dir.empty()) p.cfg.save_dir = default_save_dir(p.npdm.title_id);
     install_crash_handler(&p);
+    {
+        bool has_nvn = false;
+        for (uint32_t i = 0; i < prog.n_exports; i++) if (std::strcmp(prog.exports[i].name, "nvnBootstrapLoader") == 0) has_nvn = true;
+        if (has_nvn) {
+            nvn::Config nc;
+            nc.shader_libraries = p.cfg.nvn_shader_libs; nc.screenshot_after = p.cfg.screenshot_sec; nc.screenshot_file = p.cfg.screenshot_file; nc.log = p.cfg.log_nvn;
+            if (!nvn::install(p, prog, std::move(nc), err)) { std::fprintf(stderr, "[nxrt] cannot install the NVN back end: %s\n", err.c_str()); return 2; }
+        }
+    }
     if (!p.cfg.headless) { if (auto sdl = make_sdl_backend()) p.host = std::move(sdl); }
     std::fprintf(stderr, "[nxrt] title %016" PRIX64 " '%s', %zu modules, entry 0x%" PRIx64 ", main thread priority %u core %u\n",
                  p.npdm.title_id, p.npdm.name.c_str(), p.modules.size(), p.entry_pc, p.npdm.main_thread_priority, p.npdm.default_core);

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "nvn_enums.hpp"
+#include "nxrt/nvn.hpp"
 
 namespace nxrt::nvn {
 
@@ -92,6 +93,7 @@ struct TextureObj : HostObj {
     bool uploaded = false;
     ~TextureObj();
 };
+struct RtSet : HostObj { std::vector<std::pair<std::shared_ptr<TextureObj>, ViewDesc>> v; };
 struct SamplerObj : HostObj { SamplerDesc d; };
 struct TexPool : HostObj { std::shared_ptr<MemPool> pool; int64_t offset = 0; int size = 0; std::vector<std::shared_ptr<TextureObj>> tex; std::vector<ViewDesc> views; std::mutex m; };
 struct SamplerPoolObj : HostObj { std::shared_ptr<MemPool> pool; int64_t offset = 0; int size = 0; std::vector<SamplerDesc> samp; std::vector<bool> valid; std::mutex m; };
@@ -106,8 +108,11 @@ struct EventObj : HostObj { std::shared_ptr<MemPool> pool; int64_t offset = 0; u
 struct ProgramObj : HostObj {
     struct Stage { uint64_t data = 0; uint64_t control = 0; uint32_t stage = 0; };
     std::vector<Stage> stages;
+    std::vector<StageGlsl> glsl;                              // translated at nvnProgramSetShaders
+    uint32_t stage_bits = 0;                                  // GL_*_SHADER_BIT of the stages present
     uint32_t gl_program = 0;                                  // GPU thread
     bool linked = false;
+    ~ProgramObj();
 };
 
 } // namespace nxrt::nvn

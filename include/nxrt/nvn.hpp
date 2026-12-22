@@ -1,0 +1,62 @@
+// NVN (the Switch's graphics API) provided by the run-time. The game's own NVN driver (in its `sdk` module) talks to the GPU
+// through nvdrv; this layer replaces it: `nvnBootstrapLoader` is overridden by a host function that hands out host
+// implementations of every NVN entry point, rendered with OpenGL 4.5.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nxrt {
+class Process;
+struct GeneratedProgram;
+namespace nvn {
+
+// One finished frame (what the game presented), tightly packed RGBA8, first row at the top.
+struct Frame {
+    uint32_t width = 0, height = 0;
+    const uint8_t* rgba = nullptr;
+    uint64_t number = 0;                       // 0-based index of the presented frame
+};
+// Called on the GPU thread for every presented frame; must return quickly (copy the pixels).
+class Presenter {
+public:
+    virtual ~Presenter() = default;
+    virtual void present(const Frame& f) = 0;
+};
+
+// A shader stage translated to GLSL 4.5 (separable program conventions, see docs/NVN.md).
+struct StageGlsl {
+    uint32_t stage = 0;                        // NVNshaderStage
+    std::string source;
+    uint32_t ubo_vec4[16] = {};                // vec4 count of each declared uniform block (0 = not declared)
+};
+// Turns the shader data the game passed to nvnProgramSetShaders into GLSL. `data` is the GPU address (== guest address) of the
+// compiled shader, `control` the guest address of its control section. Returns false with `error` when the shader cannot be
+// translated (the run-time then aborts naming the shader).
+struct ShaderSource { uint64_t data = 0, control = 0; };
+using ShaderCompiler = std::function<bool(const uint8_t* guest_mem, const ShaderSource&, StageGlsl& out, std::string& error)>;
+
+struct Config {
+    std::shared_ptr<Presenter> presenter;
+    // Files (relative paths are used as given) holding the NV_gpu_program5 assembly of the game's shaders; see docs/NVN.md.
+    std::vector<std::string> shader_libraries;
+    // Replaces the built-in shader translation (tests, tools). Default: translate through the shader libraries.
+    ShaderCompiler shader_compiler;
+    // Write the first presented frame at or after this time (seconds since the device was created) as PNG; 0 disables.
+    double screenshot_after = 0;
+    std::string screenshot_file;
+    bool log = false;                          // trace every NVN call that is not a plain getter/setter
+};
+
+// Registers the NVN host functions with `p` and overrides the guest's `nvnBootstrapLoader` export. Call before the process runs.
+// Returns false (with `err`) when the program has no nvnBootstrapLoader export or no OpenGL 4.5 context can be created later is
+// only detected at nvnDeviceInitialize (reported as a fatal error naming the cause).
+bool install(Process& p, const GeneratedProgram& prog, Config cfg, std::string& err);
+
+// Whether an OpenGL 4.5 core context can be created on this machine (tests print SKIP when it cannot).
+bool gpu_available(std::string& why);
+
+} // namespace nvn
+} // namespace nxrt

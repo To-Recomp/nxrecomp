@@ -14,6 +14,12 @@
 #include "guest_layout.hpp"
 #include "model.hpp"
 
+#if defined(__GNUC__)
+#define NVN_PRINTF(a, b) __attribute__((format(printf, a, b)))
+#else
+#define NVN_PRINTF(a, b)
+#endif
+
 namespace nxrt::nvn {
 
 class Gpu;
@@ -90,7 +96,7 @@ inline uint32_t U(Ctx& c, int i) { return uint32_t(c.x[i]); }
 inline float F(Ctx& c, int i) { return c.v[i].f32[0]; }
 inline void ret(Ctx& c, uint64_t v) { c.x[0] = v; }
 inline void retf(Ctx& c, float f) { c.v[0].u64[0] = 0; c.v[0].u64[1] = 0; c.v[0].f32[0] = f; }
-[[noreturn]] void nvn_fatal(Ctx& c, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+[[noreturn]] void nvn_fatal(Ctx& c, const char* fmt, ...) NVN_PRINTF(2, 3);
 
 template <class T> std::shared_ptr<T> obj_at(Ctx& c, uint64_t addr, uint32_t tag, const char* what) {
     if (!addr) nvn_fatal(c, "%s: null NVN object pointer", what);
