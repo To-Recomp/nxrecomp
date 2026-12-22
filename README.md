@@ -62,7 +62,7 @@ Services (`sm:` is the only named port; `sm:GetService` aborts naming any other 
 
 | service | state |
 |---|---|
-| `sm:` | Initialize, GetService |
+| `sm:` | Initialize, GetService (names outside the main.npdm access list return ResultNotAllowed 0x1015; allowed but unimplemented names abort), TIPC and CMIF |
 | `fsp-srv` | SetCurrentProcess, OpenDataStorageByCurrentProcess (RomFS image built from `--romfs`), OpenSaveDataFileSystem (+System id, +ReadOnly), CreateSaveDataFileSystem (no-op: directories are created on open), access-log stubs; IFileSystem (create/delete/rename/open file and directory, entry type, free space, commit), IFile, IDirectory, IStorage on host files under `--save` |
 | `lm` | OpenLogger, Log (guest log lines are printed as `[guest-log]`) |
 | `set` | language and region code queries (`--language`) |
