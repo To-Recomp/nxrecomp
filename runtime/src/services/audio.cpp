@@ -79,8 +79,9 @@ public:
         uint64_t ptr, cap, size, off;
         std::memcpy(&ptr, b.p + 8, 8); std::memcpy(&cap, b.p + 16, 8); std::memcpy(&size, b.p + 24, 8); std::memcpy(&off, b.p + 32, 8);
         if (proc.cfg.log_services) proc.log("audio", "append tag=0x%llx descriptor=%llu bytes: ptr=0x%llx cap=0x%llx size=0x%llx off=0x%llx", (unsigned long long)tag, (unsigned long long)b.size, (unsigned long long)ptr, (unsigned long long)cap, (unsigned long long)size, (unsigned long long)off);
-        if (size == 0) {       // empty buffer: queued like any other, released in order when playback reaches it
-            std::lock_guard<std::mutex> lk(s->m); s->queue.push_back({tag, nullptr, 0, 0}); return 0;
+        if (size == 0) {       // empty buffer: completes at once (queueing it behind playing buffers crashes the game's audio thread: it
+                               // dereferences a null buffer pointer when the release comes late; observed, cause not understood)
+            std::lock_guard<std::mutex> lk(s->m); s->released.push_back(tag); s->event->signal(); return 0;
         }
         if (!proc.mem.is_mapped(ptr + off, size)) proc.fatal("audout AppendAudioOutBuffer: samples at 0x%llx+0x%llx (size 0x%llx) are not mapped", (unsigned long long)ptr, (unsigned long long)off, (unsigned long long)size);
         std::lock_guard<std::mutex> lk(s->m);
