@@ -353,7 +353,9 @@ void Gpu::sync_guest_texture(TextureObj& t) {
     uint64_t base = t.packaged ? t.packaged : (t.pool ? t.pool->addr + uint64_t(t.offset) : 0);
     if (!base) return;
     uint64_t sig = guest_signature(base, t.layout.total);
+    if (nvn_.cfg.log && t.sig_epoch == ~0ull) { t.sig_epoch = 0; std::fprintf(stderr, "[nvn] first sampled use: texture obj %llu %ux%u fmt 0x%x storage 0x%llx size %llu sig %llx\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, (unsigned long long)base, (unsigned long long)t.layout.total, (unsigned long long)sig); }
     if (sig == t.guest_sig) return;
+    if (nvn_.cfg.log) std::fprintf(stderr, "[nvn] texture obj %llu %ux%u fmt 0x%x: guest storage 0x%llx %s\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, (unsigned long long)base, sig ? "changed, uploading" : "is zero");
     t.guest_sig = sig;
     if (sig) upload_guest_texture(t, base);
 }
@@ -787,7 +789,9 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
     gl_.glEndQuery(0x8914);
     GLuint n = 0; gl_.glGetQueryObjectuiv(trace_query_, 0x8866 /* GL_QUERY_RESULT */, &n);
     const State& s = *st_;
-    std::fprintf(stderr, "[nvn]   %s mode %u count %d: %u samples passed, rt0 %s\n", what, mode, count, n, s.color_rt[0].tex ? "set" : "none");
+    std::fprintf(stderr, "[nvn]   %s mode %u count %d: %u samples passed, rt0 %ux%u fmt 0x%x (obj %llu), blend %d\n", what, mode, count, n,
+                 s.color_rt[0].tex ? s.color_rt[0].tex->d.width : 0u, s.color_rt[0].tex ? s.color_rt[0].tex->d.height : 0u, s.color_rt[0].tex ? s.color_rt[0].tex->d.format : 0u,
+                 (unsigned long long)(s.color_rt[0].tex ? s.color_rt[0].tex->id : 0), int(s.color.blend_enable));
 }
 
 void Gpu::exec(const Cmd& c) {
