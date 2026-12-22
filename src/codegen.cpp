@@ -69,7 +69,7 @@ struct Gen {
     bool single = false;                 // single-instruction test function
     std::set<uint64_t> labels;
 
-    bool in_fn(uint64_t a) const { return std::binary_search(env.pcs->begin(), env.pcs->end(), a); }
+    bool in_fn(uint64_t a) const { if (single) return false; return std::binary_search(env.pcs->begin(), env.pcs->end(), a); }
 
     void line(const std::string& s) { out += "    "; out += s; out += '\n'; }
 
@@ -111,6 +111,10 @@ void Gen::emit(const Insn& i) {
         line(F("c.x[30] = %s;", H(next).c_str()));
         line(call_stmt(uint64_t(i.imm)));
         if (env.is_noreturn && env.is_noreturn(uint64_t(i.imm))) { line("return;"); return; }
+        {   // inline data after the call: the callee returns to its caller's caller (it consumed lr and restored it)
+            uint32_t nw;
+            if (!single && env.fetch(next, nw) && a64::decode(nw, next).op == Op::Undef) { line("return;"); return; }
+        }
         fallthrough(next);
         return;
     case Op::BLR: {
@@ -612,7 +616,7 @@ std::string emit_single(const std::string& name, uint32_t word, uint64_t pc) {
     env.is_noreturn = [](uint64_t) { return false; };
     Gen g{env, {}, true, {}};
     g.emit(a64::decode(word, pc));
-    return F("void %s(Ctx& c) {\n", name.c_str()) + F("L_%llx:;\n", (unsigned long long)pc) + g.out + "}\n";
+    return F("void %s(Ctx& c) {\n", name.c_str()) + g.out + "}\n";
 }
 
 const char* generated_prologue() { return kPrologue; }

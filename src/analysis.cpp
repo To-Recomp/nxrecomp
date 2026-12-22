@@ -326,7 +326,7 @@ struct Analyzer {
                     if (noreturn.count(t)) goto next_path;
                     {   // inline data after the call (the callee consumes it through lr): the return address is not code
                         uint32_t nw;
-                        if (p.fetch(pc + 4, nw)) { Insn ni = a64::decode(nw, pc + 4); if (ni.op == Op::Undef && ni.sub != 1) { ++r.data_after_call; goto next_path; } }
+                        if (p.fetch(pc + 4, nw)) { Insn ni = a64::decode(nw, pc + 4); if (ni.op == Op::Undef) { ++r.data_after_call; goto next_path; } }
                     }
                     break;
                 }
