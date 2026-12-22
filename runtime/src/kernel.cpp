@@ -195,6 +195,7 @@ uint64_t Process::register_host_function(GuestFn fn, const char* name) {
 }
 
 void Process::call(Ctx& c, uint64_t target) {
+    if (!overrides_.empty()) { auto it = overrides_.find(target); if (it != overrides_.end()) { it->second(c); return; } }
     if (prog_) {
         for (uint32_t i = 0; i < prog_->n_modules; i++) {
             const GeneratedModule& m = prog_->modules[i];

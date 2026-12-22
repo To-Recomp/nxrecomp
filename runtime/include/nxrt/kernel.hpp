@@ -275,6 +275,9 @@ public:
     void register_program(const GeneratedProgram& prog);
     uint64_t register_host_function(GuestFn fn, const char* name);   // returns the guest address
     void call(Ctx& c, uint64_t target);                             // nxrt_dispatch implementation
+    // Replace the guest function at `guest_addr` by a host function: checked first by call() (also for direct
+    // calls only if the generated code goes through nxrt_dispatch). Register before the process starts running.
+    void override_function(uint64_t guest_addr, GuestFn fn) { overrides_[guest_addr] = fn; }
     void svc(KThread& t, uint32_t imm);
 
     // ---- kernel services for HLE code ----
@@ -369,6 +372,7 @@ private:
     std::vector<std::string> host_fn_names_;
     std::atomic<uint32_t> n_host_fns_{0};
     const GeneratedProgram* prog_ = nullptr;
+    std::unordered_map<uint64_t, GuestFn> overrides_;
     std::vector<KThread*> condvar_, mutex_waiters_, arb_waiters_;
     uint64_t rng_state_ = 0x9E3779B97F4A7C15ull;
     uint32_t res_limit_handle_ = 0;
