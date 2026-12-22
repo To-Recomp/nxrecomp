@@ -15,6 +15,7 @@ public:
     HostThread& operator=(const HostThread&) = delete;
     bool start(size_t stack_bytes, std::function<void()> fn);
     bool joinable() const { return started_ && !done_; }
+    bool started() const { return started_; }
     void join();
     void detach();
 private:

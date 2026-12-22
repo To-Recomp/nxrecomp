@@ -84,6 +84,7 @@ Process::~Process() {
     std::vector<std::shared_ptr<KThread>> ts;
     { std::lock_guard<std::mutex> lk(lock); ts = threads_; }
     for (auto& t : ts) {
+        if (!t->host.started()) continue;
         bool done;
         { std::unique_lock<std::mutex> lk(lock); exit_cv.wait_for(lk, std::chrono::seconds(2), [&] { return t->exited; }); done = t->exited; }
         if (done) t->host.join(); else t->host.detach();
