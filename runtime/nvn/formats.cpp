@@ -176,8 +176,10 @@ void swizzle_level(const LevelLayout& l, uint32_t bpb, uint32_t wb, uint32_t hb,
     for (uint32_t z = 0; z < depth; z++)
         for (uint32_t y = 0; y < hb; y++) {
             uint64_t base = z * slice + uint64_t(y / (8 * bh)) * (l.row_pitch / 64) * 512 * bh + ((y / 8) % bh) * 512;
-            for (uint32_t x = 0; x < rowb; x++)
-                tiled[base + uint64_t(x / 64) * 512 * bh + gob_offset(x, y)] = lin[(uint64_t(z) * hb + y) * rowb + x];
+            const uint8_t* src = lin + (uint64_t(z) * hb + y) * rowb;
+            uint32_t x = 0;
+            for (; x + 16 <= rowb; x += 16) std::memcpy(tiled + base + uint64_t(x / 64) * 512 * bh + gob_offset(x, y), src + x, 16);     // 16 bytes are contiguous in a gob
+            for (; x < rowb; x++) tiled[base + uint64_t(x / 64) * 512 * bh + gob_offset(x, y)] = src[x];
         }
 }
 void deswizzle_level(const LevelLayout& l, uint32_t bpb, uint32_t wb, uint32_t hb, uint32_t depth, const uint8_t* tiled, uint8_t* lin) {
@@ -192,8 +194,10 @@ void deswizzle_level(const LevelLayout& l, uint32_t bpb, uint32_t wb, uint32_t h
     for (uint32_t z = 0; z < depth; z++)
         for (uint32_t y = 0; y < hb; y++) {
             uint64_t base = z * slice + uint64_t(y / (8 * bh)) * (l.row_pitch / 64) * 512 * bh + ((y / 8) % bh) * 512;
-            for (uint32_t x = 0; x < rowb; x++)
-                lin[(uint64_t(z) * hb + y) * rowb + x] = tiled[base + uint64_t(x / 64) * 512 * bh + gob_offset(x, y)];
+            uint8_t* dst = lin + (uint64_t(z) * hb + y) * rowb;
+            uint32_t x = 0;
+            for (; x + 16 <= rowb; x += 16) std::memcpy(dst + x, tiled + base + uint64_t(x / 64) * 512 * bh + gob_offset(x, y), 16);
+            for (; x < rowb; x++) dst[x] = tiled[base + uint64_t(x / 64) * 512 * bh + gob_offset(x, y)];
         }
 }
 

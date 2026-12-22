@@ -1,5 +1,6 @@
 // GPU worker: context ownership, command playback, textures, presentation. See docs/NVN.md.
 #include "gpu.hpp"
+#include <chrono>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -369,7 +370,12 @@ void Gpu::sync_guest_texture(TextureObj& t) {
     if (sig == t.guest_sig) return;
     if (nvn_.cfg.log) std::fprintf(stderr, "[nvn] texture obj %llu %ux%u fmt 0x%x: guest storage 0x%llx %s\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, (unsigned long long)base, sig ? "changed, uploading" : "is zero");
     t.guest_sig = sig;
-    if (sig) upload_guest_texture(t, base);
+    if (sig) {
+        auto t0 = std::chrono::steady_clock::now();
+        upload_guest_texture(t, base);
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (nvn_.cfg.log && ms > 20) std::fprintf(stderr, "[nvn] slow guest texture upload: obj %llu %ux%u fmt 0x%x levels %d layers %d, %llu bytes, %.0f ms\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.format, t.d.levels, t.d.layers(), (unsigned long long)t.layout.total, ms);
+    }
 }
 
 void Gpu::upload_guest_texture(TextureObj& t, uint64_t base) {
