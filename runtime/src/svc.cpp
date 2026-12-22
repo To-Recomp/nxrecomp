@@ -48,6 +48,16 @@ std::string Process::dump_threads() {
         std::snprintf(b, sizeof b, "  thread '%s' tid=%" PRIu64 " prio %d: %s (addr 0x%" PRIx64 ") last svc 0x%02X (%s) lr=0x%" PRIx64 "\n",
                       t->name.c_str(), t->tid, t->priority, kinds[int(t->wait)], t->wait_addr, t->last_svc, svc_name(t->last_svc), t->last_pc_hint);
         out += b;
+        // guest call chain: lr, then the saved (x29, x30) pairs of the frame-pointer chain (racy read of a running thread, best effort)
+        std::string chain = "      stack: lr=0x" + [&] { char x[24]; std::snprintf(x, sizeof x, "%" PRIx64, t->ctx.x[30]); return std::string(x); }();
+        uint64_t fp = t->ctx.x[29];
+        for (int d = 0; d < 12 && fp && (fp & 7) == 0 && mem.is_accessible(fp, 16, MP_R); d++) {
+            uint64_t next = mem.read<uint64_t>(fp), ret = mem.read<uint64_t>(fp + 8);
+            char x[32]; std::snprintf(x, sizeof x, " 0x%" PRIx64, ret); chain += x;
+            if (next <= fp) break;
+            fp = next;
+        }
+        out += chain + "\n";
     }
     return out;
 }
