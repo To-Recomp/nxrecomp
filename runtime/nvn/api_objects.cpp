@@ -80,7 +80,7 @@ void register_device(FnTable& t) {
     FN("DeviceGetSeparateSamplerHandle") { c.x[0] = uint64_t(U(c, 1) & 0xFFFFF) << 20; });
     FN("DeviceInstallDebugCallback") {});
     FN("DeviceGenerateDebugDomainId") { c.x[0] = nvn_of(c).next_debug_domain++; });
-    FN("DeviceSetWindowOriginMode") { nvn_of(c).device->window_origin = U(c, 1); });
+    FN("DeviceSetWindowOriginMode") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] DeviceSetWindowOriginMode(%u)\n", U(c, 1)); nvn_of(c).device->window_origin = U(c, 1); });
     FN("DeviceGetWindowOriginMode") { c.x[0] = nvn_of(c).device->window_origin; });
     FN("DeviceSetDepthMode") { nvn_of(c).device->depth_mode = U(c, 1); });
     FN("DeviceGetDepthMode") { c.x[0] = nvn_of(c).device->depth_mode; });

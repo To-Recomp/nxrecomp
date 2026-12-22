@@ -1,5 +1,8 @@
 // The GPU: a worker thread that owns the OpenGL context and plays back submitted command lists.
 #pragma once
+#include <chrono>
+#include <cstdio>
+#include <string>
 #include <deque>
 #include <functional>
 #include <future>
@@ -41,6 +44,11 @@ private:
     void trace_begin();
     void trace_end(const char* what, uint32_t mode, int count);
     uint32_t trace_query_ = 0;
+    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1; bool no_a2c = false, no_cull = false, flip_front = false; FILE* trace = nullptr; } dbg_;
+    uint64_t draw_frame_ = ~0ull; uint32_t draw_idx_ = 0; int cur_draw_idx_ = 0; bool cur_draw_active_ = false, tracing_ = false;
+    std::string draw_tex_;
+    std::chrono::steady_clock::time_point t_start_;
+    bool draw_gate();
     uint32_t bind_logs_ = 0;
     void apply_and_prepare_draw(bool indexed);
     void apply_fixed_state();

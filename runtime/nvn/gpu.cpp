@@ -116,7 +116,16 @@ struct Gpu::State {
     uint64_t draws = 0;
 };
 
-Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>()) {}
+Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>()) {
+    // Debug aids (environment): NXRT_NVN_DRAW_TRACE=<file> per-draw trace, NXRT_NVN_TRACE_FRAME=<n> restrict tracing/skipping to presented frame n,
+    // NXRT_NVN_SKIP_DRAW=<i> / NXRT_NVN_ONLY_DRAW=<i> skip / keep only draw i of that frame, NXRT_NVN_NO_A2C=1 ignores alpha-to-coverage.
+    auto num = [](const char* k, int d) { const char* v = std::getenv(k); return v ? std::atoi(v) : d; };
+    dbg_.frame = num("NXRT_NVN_TRACE_FRAME", -1); dbg_.skip = num("NXRT_NVN_SKIP_DRAW", -1); dbg_.only = num("NXRT_NVN_ONLY_DRAW", -1);
+    dbg_.no_cull = num("NXRT_NVN_NO_CULL", 0) != 0; dbg_.flip_front = num("NXRT_NVN_FLIP_FRONT", 0) != 0;
+    dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1);   // seconds since start: trace the first frame at or after it
+    t_start_ = std::chrono::steady_clock::now();
+    if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
+}
 Gpu::~Gpu() {
     { std::lock_guard<std::mutex> lk(m_); stop_ = true; }
     cv_.notify_all();
@@ -590,9 +599,12 @@ void Gpu::apply_fixed_state() {
     gl_.glStencilMaskSeparate(GL_FRONT, s.stencil_mask[0]); gl_.glStencilMaskSeparate(GL_BACK, s.stencil_mask[1]);
     // rasterizer
     const PolygonData& p = s.poly;
-    if (p.cull == NVN_FACE_NONE) gl_.glDisable(GL_CULL_FACE);
+    if (p.cull == NVN_FACE_NONE || dbg_.no_cull) gl_.glDisable(GL_CULL_FACE);
     else { gl_.glEnable(GL_CULL_FACE); gl_.glCullFace(p.cull == NVN_FACE_FRONT ? GL_FRONT : p.cull == NVN_FACE_BACK ? GL_BACK : GL_FRONT_AND_BACK); }
-    gl_.glFrontFace(p.front_face == NVN_FRONT_FACE_CCW ? GL_CCW : GL_CW);
+    // NVN front face taken literally (glClipControl already follows the window origin mode). NOTE (open): on the Iselia classroom frame the full-screen and
+    // environment draws are only visible with this mapping, the character models (cel-shaded two-pass) only with the inverted one; see docs/NVN.md, NXRT_NVN_FLIP_FRONT.
+    bool ccw = p.front_face == NVN_FRONT_FACE_CCW;
+    gl_.glFrontFace(ccw != dbg_.flip_front ? GL_CCW : GL_CW);
     gl_.glPolygonMode(GL_FRONT_AND_BACK, GL_POINT + p.mode);
     auto en = [&](GLenum cap, bool on) { if (on) gl_.glEnable(cap); else gl_.glDisable(cap); };
     en(GL_POLYGON_OFFSET_POINT, p.offset_enables & 1); en(GL_POLYGON_OFFSET_LINE, p.offset_enables & 2); en(GL_POLYGON_OFFSET_FILL, p.offset_enables & 4);
@@ -601,7 +613,7 @@ void Gpu::apply_fixed_state() {
     gl_.glLineWidth(s.line_width); gl_.glPointSize(s.point_size);
     en(GL_PRIMITIVE_RESTART, s.prim_restart); gl_.glPrimitiveRestartIndex(s.restart_index);
     if (s.ms.flags & 1) gl_.glEnable(GL_MULTISAMPLE); else gl_.glDisable(GL_MULTISAMPLE);
-    en(GL_SAMPLE_ALPHA_TO_COVERAGE, s.ms.flags & 2);
+    en(GL_SAMPLE_ALPHA_TO_COVERAGE, (s.ms.flags & 2) && !dbg_.no_a2c);
     if (s.sample_mask != 0xFFFFFFFFu) { gl_.glEnable(GL_SAMPLE_MASK); gl_.glSampleMaski(0, s.sample_mask); } else gl_.glDisable(GL_SAMPLE_MASK);
 }
 
@@ -611,6 +623,7 @@ static VAttr vertex_attr(Gpu* g, uint32_t fmt, const char* what);
 
 void Gpu::apply_and_prepare_draw(bool indexed) {
     (void)indexed;
+    draw_tex_.clear();
     State& s = *st_;
     apply_framebuffer();
     apply_fixed_state();
@@ -691,6 +704,7 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 if (nvn_.cfg.log && !s.logged_binding[st][k & 15]) { s.logged_binding[st][k & 15] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
                 if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
                 gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
+                if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : ""); draw_tex_ += b; }
                 SamplerDesc sd; bool ok = false;
                 if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
                 gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
@@ -799,16 +813,40 @@ void Gpu::run_list(std::shared_ptr<const CmdList> l) {
 }
 
 // --log-nvn: per draw, the number of samples that passed (a draw with 0 wrote nothing) and the render-target size.
+bool Gpu::draw_gate() {
+    uint64_t fr = frames_.load();
+    if (fr != draw_frame_) { draw_frame_ = fr; draw_idx_ = 0; }
+    int idx = int(draw_idx_++);
+    if (dbg_.after >= 0 && dbg_.frame < 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) dbg_.frame = int(fr) + 1;                 // the next frame, so that it is traced from its first draw
+    cur_draw_active_ = dbg_.frame < 0 || uint64_t(dbg_.frame) == fr;
+    if (dbg_.after >= 0 && dbg_.frame < 0) cur_draw_active_ = false;
+    cur_draw_idx_ = idx;
+    if (cur_draw_active_ && ((dbg_.skip >= 0 && idx == dbg_.skip) || (dbg_.only >= 0 && idx != dbg_.only))) return false;
+    return true;
+}
 void Gpu::trace_begin() {
-    if (!nvn_.cfg.log) return;
+    tracing_ = nvn_.cfg.log || (dbg_.trace && cur_draw_active_);
+    if (!tracing_) return;
     if (!trace_query_) gl_.glGenQueries(1, &trace_query_);
     gl_.glBeginQuery(0x8914 /* GL_SAMPLES_PASSED */, trace_query_);
 }
 void Gpu::trace_end(const char* what, uint32_t mode, int count) {
-    if (!nvn_.cfg.log) return;
+    if (!tracing_) return;
     gl_.glEndQuery(0x8914);
     GLuint n = 0; gl_.glGetQueryObjectuiv(trace_query_, 0x8866 /* GL_QUERY_RESULT */, &n);
     const State& s = *st_;
+    if (dbg_.trace && cur_draw_active_) {
+        auto h = [](const std::string& x) { uint64_t v = 1469598103934665603ull; for (unsigned char ch : x) v = (v ^ ch) * 1099511628211ull; return (unsigned long long)v; };
+        std::fprintf(dbg_.trace, "frame %llu draw %d %s mode %u count %d samples %u\n", (unsigned long long)draw_frame_, cur_draw_idx_, what, mode, count, n);
+        for (int st = 0; st < 5; st++) if (s.prog[st]) for (const StageGlsl& sg : s.prog[st]->glsl) if (sg.stage == uint32_t(st)) std::fprintf(dbg_.trace, "  stage %d shader %016llx%s\n", st, h(sg.source), sg.alpha_test ? " alpha-test" : "");
+        for (int st = 0; st < 5; st++) for (int i = 0; i < 16; i++) if (s.ubo[st][i].size) std::fprintf(dbg_.trace, "  ubo stage %d #%d addr 0x%llx size %llu\n", st, i, (unsigned long long)s.ubo[st][i].addr, (unsigned long long)s.ubo[st][i].size);
+        std::fputs(draw_tex_.c_str(), dbg_.trace);
+        for (int i = 0; i < s.n_color; i++) if (s.color_rt[i].tex) std::fprintf(dbg_.trace, "  rt%d obj %llu %ux%u fmt 0x%x blend %d eq 0x%x src %u/%u dst %u/%u mask %x\n", i, (unsigned long long)s.color_rt[i].tex->id, s.color_rt[i].tex->d.width, s.color_rt[i].tex->d.height, s.color_rt[i].tex->d.format, (s.color.blend_enable >> i) & 1, s.blend[i].eq, s.blend[i].src_rgb, s.blend[i].src_a, s.blend[i].dst_rgb, s.blend[i].dst_a, (s.cmask.mask >> (4 * i)) & 0xF);
+        if (s.depth_rt.tex) std::fprintf(dbg_.trace, "  depth rt obj %llu fmt 0x%x\n", (unsigned long long)s.depth_rt.tex->id, s.depth_rt.tex->d.format);
+        std::fprintf(dbg_.trace, "  depth flags 0x%x func %u stencil a/b %02x %02x | cull %u front %u polymode %u | a2c %d ms %x | alpha func %u ref %g | viewport %g,%g %gx%g%s\n", s.ds.flags, s.ds.depth_func, s.ds.front_a, s.ds.front_b, s.poly.cull, s.poly.front_face, s.poly.mode, int(s.ms.flags & 2), s.ms.flags, s.color.alpha_func, s.alpha_ref, s.vp[0][0], s.vp[0][1], s.vp[0][2], s.vp[0][3], s.sc_set ? " (scissor)" : "");
+        std::fflush(dbg_.trace);
+    }
+    if (!nvn_.cfg.log) return;
     std::fprintf(stderr, "[nvn]   %s mode %u count %d: %u samples passed, rt0 %ux%u fmt 0x%x (obj %llu), blend %d\n", what, mode, count, n,
                  s.color_rt[0].tex ? s.color_rt[0].tex->d.width : 0u, s.color_rt[0].tex ? s.color_rt[0].tex->d.height : 0u, s.color_rt[0].tex ? s.color_rt[0].tex->d.format : 0u,
                  (unsigned long long)(s.color_rt[0].tex ? s.color_rt[0].tex->id : 0), int(s.color.blend_enable));
@@ -879,6 +917,7 @@ void Gpu::exec(const Cmd& c) {
     case Op::SetShaderScratch: break;
     case Op::DrawArrays:
         if (!s.render_enable) break;
+        if (!draw_gate()) break;
         apply_and_prepare_draw(false);
         trace_begin();
         draw_arrays(c.u, int(c.a[0]), int(c.a[1]), int(c.a[3]), int(c.a[2]));
@@ -886,6 +925,7 @@ void Gpu::exec(const Cmd& c) {
         check_gl("draw"); break;
     case Op::DrawElements:
         if (!s.render_enable) break;
+        if (!draw_gate()) break;
         apply_and_prepare_draw(true);
         trace_begin();
         draw_elements(c.u, uint32_t(c.a[4]), int(c.a[0]), c.a[1], int(c.a[2]), int(c.a[3] >> 32), int(uint32_t(c.a[3])));
@@ -1005,10 +1045,11 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
     }
     Frame f{uint32_t(t.d.width), uint32_t(t.d.height), px.data(), frames_.load()};
     // pace to the present interval (60 Hz display)
-    if (interval < 1) interval = 1;
-    auto now = std::chrono::steady_clock::now();
-    if (next_present_ > now) std::this_thread::sleep_until(next_present_);
-    next_present_ = std::max(next_present_, now) + std::chrono::microseconds(16667) * interval;
+    if (interval > 0) {                                           // interval 0 presents immediately
+        auto now = std::chrono::steady_clock::now();
+        if (next_present_ > now) std::this_thread::sleep_until(next_present_);
+        next_present_ = std::max(next_present_, now) + std::chrono::microseconds(16667) * interval;
+    }
     if (nvn_.cfg.presenter) nvn_.cfg.presenter->present(f);
     frames_++;
     { std::lock_guard<std::mutex> lk(w->m); w->in_flight--; }

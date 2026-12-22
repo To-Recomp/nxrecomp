@@ -98,3 +98,17 @@ fixed-function state and persistently mapped upload buffers.
 `nvn_gl_test` (loader, device info, builders, clear/scissor/blend/indexed draw/texture sampling/present, packaged texture, block-linear layout), `nvn_shader_test`
 (hand-assembled SASS through the whole path: interpolated colour, constant buffers and shader constants, alpha test, texture fetch through the handle table, translator errors) and
 `nvn_table_test`. GPU tests print `SKIP` and exit 77 when no OpenGL 4.5 context can be created; CTest sets `LIBGL_ALWAYS_SOFTWARE=1` so Mesa uses llvmpipe.
+
+## Debugging aids (environment variables of the GPU worker)
+
+| variable | effect |
+|---|---|
+| `NXRT_NVN_DRAW_TRACE=<file>` | per draw: frame, index, primitive, index count, samples passed (occlusion query), shader hashes, bound uniform buffers, bound textures (handle, object, size, format), render target and blend, depth/stencil/cull/front face/alpha-to-coverage, viewport |
+| `NXRT_NVN_TRACE_AFTER=<s>` / `NXRT_NVN_TRACE_FRAME=<n>` | trace the first frame after `s` seconds since device creation / presented frame `n` only |
+| `NXRT_NVN_SKIP_DRAW=<i>` / `NXRT_NVN_ONLY_DRAW=<i>` | skip draw `i` / keep only draw `i` of the traced frame |
+| `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
+| `--log-nvn` | calls (sync, submit, present, window origin), texture creation, guest-storage texture uploads, per-list and per-draw counts |
+
+Open issue (classroom scene): all draws use front face CW and cull BACK (or FRONT for the outline pass). With the literal GL mapping the full-screen and
+environment draws render but the character models show their back faces (faces missing); with the front face inverted the characters are right and the
+full-screen/environment draws are culled (0 samples). Per-draw sample counts of both runs are the evidence; the cause is not found yet.
