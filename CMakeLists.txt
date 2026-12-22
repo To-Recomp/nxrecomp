@@ -52,4 +52,11 @@ if(NXRT_DIFFTEST_GEN_DIR)
   endif()
 endif()
 
+# Compile/link check of a generated program against a stub run-time: -DNXRT_GENERATED_DIR=<nx-gen output dir>
+if(NXRT_GENERATED_DIR)
+  add_subdirectory(${NXRT_GENERATED_DIR} nx_generated_build)
+  add_executable(nx_gen_check tests/stub_runtime.cpp)
+  target_link_libraries(nx_gen_check nx_generated)
+endif()
+
 add_subdirectory(runtime)
