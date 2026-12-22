@@ -101,7 +101,7 @@ void register_device(FnTable& t) {
     FN("QueueInitialize") { make_obj(c, c.x[0], T_Queue, std::make_shared<QueueObj>()); c.x[0] = 1; });
     FN("QueueFinalize") { gpu_of(c).finish(); release_obj(c, c.x[0], T_Queue, "nvnQueueFinalize"); });
     FN("QueueSetDebugLabel") {});
-    FN("QueueSubmitCommands") {
+    FN("QueueSubmitCommands") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] QueueSubmitCommands(%d lists)\n", int(c.x[1]));
         obj_at<QueueObj>(c, c.x[0], T_Queue, "nvnQueueSubmitCommands");
         Gpu& g = gpu_of(c); int n = I(c, 1);
         auto cl = std::make_shared<CmdList>(); Cmd cmd; cmd.op = Op::CallCommands;
@@ -110,14 +110,15 @@ void register_device(FnTable& t) {
         g.post([&g, cl] { g.begin_submit(); g.run_list(cl); }); });
     FN("QueueFlush") {});
     FN("QueueFinish") { gpu_of(c).finish(); });
-    FN("QueueFenceSync") {
+    FN("QueueFenceSync") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] QueueFenceSync(sync 0x%llx)\n", (unsigned long long)c.x[1]);
         auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnQueueFenceSync"); s->reset();
+        { std::lock_guard<std::mutex> lk(s->m); s->fences++; }
         Gpu& g = gpu_of(c); g.post([&g, s] { g.api().glFinish(); s->signal(); }); });
     FN("QueueWaitSync") {
         auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnQueueWaitSync"); Gpu& g = gpu_of(c);
         g.post([s] { std::unique_lock<std::mutex> lk(s->m); s->cv.wait_for(lk, std::chrono::seconds(30), [&] { return s->signaled; }); });
         c.x[0] = 1; });
-    FN("QueuePresentTexture") {
+    FN("QueuePresentTexture") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] QueuePresentTexture(%d)\n", int(c.x[2]));
         auto w = obj_at<WindowObj>(c, c.x[1], T_Window, "nvnQueuePresentTexture"); int idx = I(c, 2);
         if (idx < 0 || size_t(idx) >= w->tex.size()) nvn_fatal(c, "nvnQueuePresentTexture: texture index %d out of range", idx);
         Gpu& g = gpu_of(c); int interval = w->present_interval;
@@ -140,13 +141,13 @@ void register_device(FnTable& t) {
         c.x[0] = 1; });
     FN("WindowFinalize") { release_obj(c, c.x[0], T_Window, "nvnWindowFinalize"); });
     FN("WindowSetDebugLabel") {});
-    FN("WindowAcquireTexture") {
+    FN("WindowAcquireTexture") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] WindowAcquireTexture(sync 0x%llx)\n", (unsigned long long)c.x[1]);
         auto w = obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowAcquireTexture");
         std::unique_lock<std::mutex> lk(w->m);
         if (!w->cv.wait_for(lk, std::chrono::seconds(30), [&] { return w->in_flight < w->num_active; })) nvn_fatal(c, "nvnWindowAcquireTexture: no window texture was ever presented back (30 s)");
         int idx = w->next_acquire; w->next_acquire = (w->next_acquire + 1) % w->num_active; w->in_flight++;
         lk.unlock();
-        if (c.x[1]) obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnWindowAcquireTexture")->signal();
+        if (c.x[1]) { auto sy = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnWindowAcquireTexture"); { std::lock_guard<std::mutex> l2(sy->m); sy->fences++; } sy->signal(); }
         *gp<int32_t>(c, c.x[2]) = idx; c.x[0] = NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS; });
     FN("WindowGetNativeWindow") { c.x[0] = *gp<uint64_t>(c, c.x[0] + 8); });
     FN("WindowGetPresentInterval") { c.x[0] = uint64_t(obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowGetPresentInterval")->present_interval); });
@@ -208,15 +209,19 @@ void register_resources(FnTable& t) {
     FN("EventGetMemoryPool") { obj_at<EventObj>(c, c.x[0], T_Event, "nvnEventGetMemoryPool"); c.x[0] = gp<StorageRef>(c, c.x[0])->pool; });
     FN("EventGetMemoryOffset") { obj_at<EventObj>(c, c.x[0], T_Event, "nvnEventGetMemoryOffset"); c.x[0] = uint64_t(gp<StorageRef>(c, c.x[0])->offset); });
     // ---- sync ----
-    FN("SyncInitialize") { make_obj(c, c.x[0], T_Sync, std::make_shared<SyncObj>()); c.x[0] = 1; });
+    FN("SyncInitialize") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] SyncInitialize(0x%llx)\n", (unsigned long long)c.x[0]); auto sy = std::make_shared<SyncObj>(); sy->signaled = true;       // like a fence on an idle syncpoint: waiting on a fresh sync returns at once
+        make_obj(c, c.x[0], T_Sync, sy); c.x[0] = 1; });
     FN("SyncFinalize") { release_obj(c, c.x[0], T_Sync, "nvnSyncFinalize"); });
     FN("SyncSetDebugLabel") {});
-    FN("SyncWait") {
+    FN("SyncWait") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] SyncWait(0x%llx, %lld)\n", (unsigned long long)c.x[0], (long long)c.x[1]);
         auto s = obj_at<SyncObj>(c, c.x[0], T_Sync, "nvnSyncWait"); uint64_t ns = c.x[1];
         std::unique_lock<std::mutex> lk(s->m);
         if (s->signaled) { c.x[0] = NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; return; }
         bool ok;
-        if (ns == ~0ull) { s->cv.wait(lk, [&] { return s->signaled; }); ok = true; }
+        if (ns == ~0ull) {
+            ok = s->cv.wait_for(lk, std::chrono::seconds(20), [&] { return s->signaled; });
+            if (!ok) nvn_fatal(c, "nvnSyncWait(0x%llx, infinite): not signaled after 20 s; fences requested on this sync: %u (0 = it was never passed to nvnQueueFenceSync / nvnWindowAcquireTexture)", (unsigned long long)c.x[0], s->fences);
+        }
         else ok = s->cv.wait_for(lk, std::chrono::nanoseconds(ns), [&] { return s->signaled; });
         c.x[0] = ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; });
 }

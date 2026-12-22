@@ -214,7 +214,7 @@ void register_work(FnTable& t) {
     FN("CommandBufferDownsample") { REC(Downsample, "Downsample"); m.o0 = obj_at<TextureObj>(c, c.x[1], T_Texture, "nvnCommandBufferDownsample"); m.o1 = obj_at<TextureObj>(c, c.x[2], T_Texture, "nvnCommandBufferDownsample"); });
     FN("CommandBufferBarrier") { REC(Barrier, "Barrier"); m.u = U(c, 1); });
     FN("CommandBufferWaitSync") { REC(WaitSync, "WaitSync"); m.o0 = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnCommandBufferWaitSync"); });
-    FN("CommandBufferFenceSync") { REC(FenceSync, "FenceSync"); auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnCommandBufferFenceSync"); m.o0 = s; });
+    FN("CommandBufferFenceSync") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] CommandBufferFenceSync(sync 0x%llx)\n", (unsigned long long)c.x[1]); REC(FenceSync, "FenceSync"); auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnCommandBufferFenceSync"); { std::lock_guard<std::mutex> lk(s->m); s->fences++; s->signaled = false; } m.o0 = s; });
     FN("CommandBufferSignalEvent") { REC(SignalEvent, "SignalEvent"); m.o0 = obj_at<EventObj>(c, c.x[1], T_Event, "nvnCommandBufferSignalEvent"); m.u = U(c, 2); m.a[0] = U(c, 5); });
     FN("CommandBufferWaitEvent") { REC(WaitEvent, "WaitEvent"); m.o0 = obj_at<EventObj>(c, c.x[1], T_Event, "nvnCommandBufferWaitEvent"); m.u = U(c, 2); m.a[0] = U(c, 3); });
     FN("CommandBufferReportValue") { REC(ReportValue, "ReportValue"); m.a[0] = U(c, 1); m.a[1] = c.x[2]; });

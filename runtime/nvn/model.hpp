@@ -100,6 +100,7 @@ struct SamplerPoolObj : HostObj { std::shared_ptr<MemPool> pool; int64_t offset 
 
 struct SyncObj : HostObj {
     std::mutex m; std::condition_variable cv; bool signaled = false;
+    uint32_t fences = 0;                                        // QueueFenceSync / acquire signals requested so far
     void signal() { { std::lock_guard<std::mutex> lk(m); signaled = true; } cv.notify_all(); }
     void reset() { std::lock_guard<std::mutex> lk(m); signaled = false; }
 };
