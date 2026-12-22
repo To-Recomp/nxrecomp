@@ -60,39 +60,50 @@ struct HidState {
     static int lifo_index(uint32_t style) {
         switch (style) { case STYLE_FullKey: return 0; case STYLE_Handheld: return 1; case STYLE_JoyDual: return 2; case STYLE_JoyLeft: return 3; default: return 4; }
     }
-    void update() {
-        PadState pad = sample();
-        uint32_t style = chosen_style();
-        // the single pad is player 1 (index 0), or the handheld slot (index 8) when only handheld style is supported
-        uint64_t slot = style == STYLE_Handheld ? 8 : 0;
-        uint64_t base = kNpadBase + slot * kNpadStride;
-        uint32_t cur_style = pad.connected ? style : 0, assign = 0;
-        uint8_t hdr0[8]; std::memcpy(hdr0, &cur_style, 4); std::memcpy(hdr0 + 4, &assign, 4);
-        shm->write(base, hdr0, 8);
-        uint64_t lifo = base + kLifoOffset[lifo_index(style)];
-        tail = (tail + 1) % 17;
-        if (count < 16) count++;
-        sampling++;
+    // Append one sample to a lifo (entry first, header after, so readers always see a complete entry).
+    void push_lifo(uint64_t lifo, const PadState& pad, uint32_t attrs, uint64_t& tail_, uint64_t& count_, uint64_t& sampling_) {
+        tail_ = (tail_ + 1) % 17;
+        if (count_ < 16) count_++;
+        sampling_++;
         uint8_t e[0x30] = {};
-        std::memcpy(e, &sampling, 8); std::memcpy(e + 8, &sampling, 8);
+        std::memcpy(e, &sampling_, 8); std::memcpy(e + 8, &sampling_, 8);
         std::memcpy(e + 16, &pad.buttons, 8);
         std::memcpy(e + 24, &pad.lx, 4); std::memcpy(e + 28, &pad.ly, 4); std::memcpy(e + 32, &pad.rx, 4); std::memcpy(e + 36, &pad.ry, 4);
-        uint32_t attrs = 0;
-        if (pad.connected) attrs = style == STYLE_JoyDual ? (ATTR_Connected | ATTR_LeftConnected | ATTR_RightConnected) : (ATTR_Connected | ATTR_Wired);
         std::memcpy(e + 40, &attrs, 4);
-        shm->write(lifo + 0x20 + tail * 0x30, e, sizeof e);       // entry first, header after: readers see a complete entry
+        shm->write(lifo + 0x20 + tail_ * 0x30, e, sizeof e);
         uint8_t h[0x20] = {};
         uint64_t ts = proc.tick(), bc = 17;
-        std::memcpy(h, &ts, 8); std::memcpy(h + 8, &bc, 8); std::memcpy(h + 16, &tail, 8); std::memcpy(h + 24, &count, 8);
+        std::memcpy(h, &ts, 8); std::memcpy(h + 8, &bc, 8); std::memcpy(h + 16, &tail_, 8); std::memcpy(h + 24, &count_, 8);
         shm->write(lifo, h, sizeof h);
     }
+    void update() {
+        PadState pad = sample();
+        // One controller, visible under every id the game may poll: player 1 (index 0) with the style the game supports
+        // (FullKey > JoyDual > Handheld...), and the handheld slot (index 8) as Handheld. All lifos of an entry carry the
+        // same samples so whichever style the input library reads sees the pad.
+        uint32_t sup = style_set.load() ? style_set.load() : uint32_t(STYLE_FullKey);
+        uint32_t main_style = chosen_style();
+        for (int slot : {0, 8}) {
+            uint64_t base = kNpadBase + uint64_t(slot) * kNpadStride;
+            uint32_t st = slot == 8 ? (sup & STYLE_Handheld) : main_style;
+            if (!st) continue;
+            uint8_t hdr0[8]; uint32_t assign = 0;
+            std::memcpy(hdr0, &st, 4); std::memcpy(hdr0 + 4, &assign, 4);
+            shm->write(base, hdr0, 8);
+            for (int li = 0; li < 5; li++) {
+                uint32_t this_style = 1u << li;
+                uint32_t attrs = this_style == STYLE_JoyDual ? (ATTR_Connected | ATTR_LeftConnected | ATTR_RightConnected) : (ATTR_Connected | ATTR_Wired);
+                push_lifo(base + kLifoOffset[li], pad, attrs, tails[slot][li], counts[slot][li], samplings[slot][li]);
+            }
+        }
+    }
+    uint64_t tails[9][5] = {}, counts[9][5] = {}, samplings[9][5] = {};
     Process& proc;
     std::shared_ptr<KSharedMemory> shm;
     std::unique_ptr<HostInput> input;
     std::shared_ptr<KReadableEvent> style_event;
     std::atomic<bool> stop{false}, active{false};
     std::atomic<uint32_t> style_set{0};
-    uint64_t tail = 0, count = 0, sampling = 0;
     uint64_t hold_type = 0, handheld_mode = 0;
     std::thread th;
 };
