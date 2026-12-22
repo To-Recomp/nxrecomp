@@ -284,6 +284,7 @@ public:
 
     // ---- execution of guest code ----
     void register_program(const GeneratedProgram& prog);
+    const GeneratedProgram* program() const { return prog_; }
     uint64_t register_host_function(GuestFn fn, const char* name);   // returns the guest address
     void call(Ctx& c, uint64_t target);                             // nxrt_dispatch implementation
     // Replace the guest function at `guest_addr` by a host function: checked first by call() (also for direct

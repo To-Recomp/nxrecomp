@@ -72,6 +72,32 @@ bool read_nso(const std::string& path, Nso& n, std::string& err) {
     return parse_nso(f, n, err);
 }
 
+bool parse_nro(const std::vector<uint8_t>& f, Nso& n, std::string& err) {
+    if (f.size() < 0x70 || std::memcmp(&f[0x10], "NRO0", 4) != 0) { err = "not an NRO0 file"; return false; }
+    NsoSegment* seg[3] = {&n.text, &n.rodata, &n.data};
+    uint32_t expect = 0;
+    for (int s = 0; s < 3; ++s) {
+        uint32_t off = rd32(&f[0x20 + s * 8]), sz = rd32(&f[0x24 + s * 8]);
+        if (off != expect || size_t(off) + sz > f.size()) { err = "NRO segments are not contiguous or are cut short"; return false; }
+        expect = off + sz;
+        seg[s]->mem_offset = off;
+        seg[s]->data.assign(f.begin() + off, f.begin() + off + sz);
+    }
+    n.bss_size = rd32(&f[0x38]);
+    std::memcpy(n.build_id, &f[0x40], 32);
+    uint32_t m = rd32(&f[4]);
+    if (m + 8 <= expect && std::memcmp(&f[m], "MOD0", 4) == 0) n.mod0_offset = m;
+    else { err = "NRO has no MOD0 header"; return false; }
+    return true;
+}
+
+bool read_nro(const std::string& path, Nso& n, std::string& err) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { err = "cannot open " + path; return false; }
+    std::vector<uint8_t> f((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return parse_nro(f, n, err);
+}
+
 uint32_t Nso::image_size() const {
     uint32_t end = data.mem_offset + uint32_t(data.data.size()) + bss_size;
     return (end + 0xFFF) & ~0xFFFu;

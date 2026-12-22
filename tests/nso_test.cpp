@@ -50,6 +50,27 @@ int main() {
     mods[0].nso = n; mods[1].nso = n;
     layout_modules(mods, 0x8000000);
     CHECK(mods[0].base == 0x8000000 && mods[1].base == 0x8003000);
+    // NRO0: header inside the text segment, segments contiguous; text 0x1000, rodata 0x1000, data 0x1000, bss 0x40, MOD0 at 0x1000
+    std::vector<uint8_t> nro(0x3000, 0);
+    std::memcpy(&nro[0x10], "NRO0", 4);
+    put32(nro, 4, 0x1000);
+    put32(nro, 0x20, 0);      put32(nro, 0x24, 0x1000);
+    put32(nro, 0x28, 0x1000); put32(nro, 0x2c, 0x1000);
+    put32(nro, 0x30, 0x2000); put32(nro, 0x34, 0x1000);
+    put32(nro, 0x38, 0x40);
+    for (int i = 0; i < 32; i++) nro[0x40 + i] = uint8_t(i + 1);
+    std::memcpy(&nro[0x1000], "MOD0", 4);
+    Nso r;
+    CHECK(parse_nro(nro, r, e));
+    CHECK(r.text.mem_offset == 0 && r.text.data.size() == 0x1000 && r.rodata.mem_offset == 0x1000 && r.data.mem_offset == 0x2000);
+    CHECK(r.bss_size == 0x40 && r.mod0_offset == 0x1000 && r.build_id[0] == 1 && r.build_id[31] == 32);
+    CHECK(r.image_size() == 0x4000);   // 0x2000 + 0x1000 + 0x40 -> 0x4000
+    std::vector<uint8_t> gap = nro; put32(gap, 0x28, 0x1800);
+    CHECK(!parse_nro(gap, r, e));      // rodata does not follow text
+    std::vector<uint8_t> nomod = nro; nomod[0x1000] = 'X';
+    CHECK(!parse_nro(nomod, r, e));
+    std::vector<uint8_t> notnro = nro; notnro[0x10] = 'X';
+    CHECK(!parse_nro(notnro, r, e));
     if (!fails) std::printf("nso_test: ok\n");
     return fails ? 1 : 0;
 }

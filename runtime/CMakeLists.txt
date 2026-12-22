@@ -26,7 +26,7 @@ endif()
 add_library(nxrt_runtime STATIC
   src/hostmem.cpp src/hostthread.cpp src/memory.cpp src/npdm.cpp src/ipc.cpp
   src/kernel.cpp src/svc.cpp src/ipc_session.cpp src/hooks.cpp src/services.cpp
-  src/runner.cpp src/services/sm.cpp src/services/system.cpp src/services/applet.cpp src/romfs.cpp src/services/fs.cpp src/services/hid.cpp src/services/vi.cpp src/services/audio.cpp src/services/nvdrv.cpp src/host_null.cpp)
+  src/runner.cpp src/services/sm.cpp src/services/system.cpp src/services/applet.cpp src/romfs.cpp src/services/fs.cpp src/services/ro.cpp src/services/hid.cpp src/services/vi.cpp src/services/audio.cpp src/services/nvdrv.cpp src/host_null.cpp)
 target_include_directories(nxrt_runtime PUBLIC include)
 if(NXRT_SDL_TARGET)
   target_sources(nxrt_runtime PRIVATE src/host_sdl.cpp)
@@ -58,6 +58,7 @@ nxrt_test(ipc_test)
 nxrt_test(memory_test)
 nxrt_test(handle_test)
 nxrt_test(sync_test)
+nxrt_test(ro_test)
 nxrt_test(fake_guest_test)
 nxrt_test(fs_test)
 nxrt_test(services_test)

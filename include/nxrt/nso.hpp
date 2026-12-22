@@ -27,6 +27,11 @@ struct Nso {
 bool parse_nso(const std::vector<uint8_t>& file, Nso& out, std::string& error);
 bool read_nso(const std::string& path, Nso& out, std::string& error);
 
+// NRO0 relocatable module (a plugin the game loads with nn::ro): header at 0x0-0x80 inside the text segment, segments contiguous (file offset ==
+// module offset), uncompressed. Fills the same structure as an NSO: build_id (32 bytes at 0x40), bss_size, mod0_offset.
+bool parse_nro(const std::vector<uint8_t>& file, Nso& out, std::string& error);
+bool read_nro(const std::string& path, Nso& out, std::string& error);
+
 // Decompress one LZ4 block into exactly `usize` bytes.
 bool lz4_block_decompress(const uint8_t* src, size_t ssize, uint8_t* dst, size_t usize);
 

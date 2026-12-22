@@ -15,6 +15,8 @@ struct GeneratedModule {
     uint64_t    code_begin;      // absolute address of the first text byte
     uint64_t    code_end;        // one past the last text byte
     const GuestFn* dispatch;     // (code_end-code_begin)/4 entries; nullptr = not a function entry
+    uint32_t    dynamic = 0; // 1: a plugin (NRO) the game loads with nn::ro: the process loader does not map it, the ldr:ro service does, at `base`
+    const char* build_id = nullptr;  // hex of the module's 32 build-id bytes (identifies the NRO file the generated code belongs to)
 };
 
 // A named guest address (the NSO .dynsym exports of a module).
