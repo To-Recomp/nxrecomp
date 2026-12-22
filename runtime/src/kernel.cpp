@@ -309,7 +309,11 @@ int Process::run() {
                     lk.unlock();
                     std::string pk;
                     for (uint64_t a : cfg.peek) { char b[96]; uint64_t v = mem.is_mapped(a, 8) ? mem.read<uint64_t>(a) : ~0ull; std::snprintf(b, sizeof b, "  [0x%" PRIx64 "] = 0x%" PRIx64 "\n", a, v); pk += b; }
-                    log("threads", "state after %d s:\n%s%s", ticks, dump_threads().c_str(), pk.c_str());
+                    long rss_kb = 0;
+#if defined(__linux__)
+                    { FILE* f = std::fopen("/proc/self/statm", "r"); long a = 0, b = 0; if (f) { if (std::fscanf(f, "%ld %ld", &a, &b) == 2) rss_kb = b * 4; std::fclose(f); } }
+#endif
+                    log("threads", "state after %d s (guest memory mapped %" PRIu64 " MiB, host rss %ld MiB):\n%s%s", ticks, mem.mapped_bytes() >> 20, rss_kb >> 10, dump_threads().c_str(), pk.c_str());
                     lk.lock();
                 }
                 if (cfg.watchdog_seconds > 0 && idle == cfg.watchdog_seconds) {

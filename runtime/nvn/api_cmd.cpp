@@ -63,7 +63,7 @@ void register_basic(FnTable& t) {
             std::lock_guard<std::mutex> lk(n.hm);
             id = n.next_list++; n.lists[id] = list;
             cb->handles.emplace_back(id, list);
-            while (cb->handles.size() > 4096) { n.lists.erase(cb->handles.front().first); cb->handles.pop_front(); }
+            while (cb->handles.size() > 64) { n.lists.erase(cb->handles.front().first); cb->handles.pop_front(); }
         }
         c.x[0] = id; });
     FN("CommandBufferCallCommands") {
