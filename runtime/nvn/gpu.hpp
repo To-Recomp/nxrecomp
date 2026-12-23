@@ -44,7 +44,8 @@ private:
     void trace_begin();
     void trace_end(const char* what, uint32_t mode, int count);
     uint32_t trace_query_ = 0;
-    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1; bool no_a2c = false, no_cull = false, no_depth = false, flip_front = false; FILE* trace = nullptr; } dbg_;
+    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1; bool no_a2c = false, stats = false, no_cull = false, no_depth = false, flip_front = false; FILE* trace = nullptr; } dbg_;
+    std::chrono::steady_clock::time_point stats_t_ = std::chrono::steady_clock::now(); uint64_t stats_frames_ = 0; static inline std::atomic<uint64_t> retired_total_{0};
     uint64_t draw_frame_ = ~0ull; uint32_t draw_idx_ = 0; int cur_draw_idx_ = 0; bool cur_draw_active_ = false, tracing_ = false;
     std::string draw_tex_;
     std::chrono::steady_clock::time_point t_start_;
@@ -63,6 +64,14 @@ private:
     void sync_guest_texture(TextureObj& t);
     uint64_t guest_signature(uint64_t base, uint64_t size, bool full) const;
     uint64_t list_epoch_ = 0;
+    // The last draws handed to GL, printed when the host GL queue stops answering (a render thread waiting for a fence that never signals).
+    struct DrawRec { uint64_t frame = 0; bool indexed = false; uint32_t mode = 0, type = 0; int count = 0, first_or_base = 0, instances = 0, base_instance = 0; uint64_t addr = 0; std::shared_ptr<ProgramObj> vs, fs; };
+    DrawRec recent_[64]; std::atomic<uint64_t> recent_n_{0};
+    void note_draw(const DrawRec& r) { recent_[recent_n_.load() & 63] = r; recent_n_++; }
+public:
+    void dump_recent();
+    void finish_gl(const char* why);
+private:
     void draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance);
     void draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance);
     void clear_color(int index, const uint32_t* bits, int mask, char kind);

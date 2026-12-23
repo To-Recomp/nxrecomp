@@ -114,7 +114,7 @@ void register_device(FnTable& t) {
     FN("QueueFenceSync") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] QueueFenceSync(sync 0x%llx)\n", (unsigned long long)c.x[1]);
         auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnQueueFenceSync"); s->reset();
         { std::lock_guard<std::mutex> lk(s->m); s->fences++; }
-        Gpu& g = gpu_of(c); g.post([&g, s] { g.api().glFinish(); s->signal(); }); });
+        Gpu& g = gpu_of(c); g.post([&g, s] { g.finish_gl("fence"); s->signal(); }); });
     FN("QueueWaitSync") {
         auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnQueueWaitSync"); Gpu& g = gpu_of(c);
         g.post([s] { std::unique_lock<std::mutex> lk(s->m); s->cv.wait_for(lk, std::chrono::seconds(30), [&] { return s->signaled; }); });
@@ -221,6 +221,7 @@ void register_resources(FnTable& t) {
         bool ok;
         if (ns == ~0ull) {
             ok = s->cv.wait_for(lk, std::chrono::seconds(20), [&] { return s->signaled; });
+            if (!ok) gpu_of(c).dump_recent();
             if (!ok) nvn_fatal(c, "nvnSyncWait(0x%llx, infinite): not signaled after 20 s; fences requested on this sync: %u (0 = it was never passed to nvnQueueFenceSync / nvnWindowAcquireTexture)", (unsigned long long)c.x[0], s->fences);
         }
         else ok = s->cv.wait_for(lk, std::chrono::nanoseconds(ns), [&] { return s->signaled; });
