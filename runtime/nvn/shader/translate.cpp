@@ -89,7 +89,25 @@ const OpRow* decode(uint64_t w) {
 }
 inline bool is_uncond(uint64_t w) { return bits(w, 16, 3) == 7 && !bit(w, 19); }
 inline bool is_dead(uint64_t w) { return bits(w, 16, 3) == 7 && bit(w, 19); }                // @!PT
+// EXIT.<csm cc>: the CSM/FCSM conditions (cc 0x18..0x1d) belong to fixed-function culling hardware state; they are modelled as never true, so the exit is skipped
+inline bool is_exit_nop(uint64_t w) { uint32_t cc = bits(w, 0, 5); return cc >= 0x18 && cc <= 0x1d; }
 inline uint32_t branch_target(const Insn& i) { return uint32_t(int64_t(i.pc) + 8 + sbits(i.w, 20, 24)); }
+
+// A c[2] word that is (part of) a texture handle: texture table (words 8..0xff, 2 per binding) or sampler table (words 0x108..0x1ff)
+inline bool c2_handle_part(uint32_t bank, uint32_t word, Sym& out) {
+    out = Sym{};
+    if (bank != 2 || (word & 1)) return false;
+    if (word >= 8 && word < 0x100) { out.tex = int((word - 8) / 2); return true; }
+    if (word >= 0x108 && word < 0x200) { out.samp = int((word - 0x108) / 2); return true; }
+    return false;
+}
+// handle = texture part | sampler part, in either order
+inline bool sym_combine(const Sym& a, const Sym& b, Sym& o) {
+    bool pa = (a.tex >= 0 || a.samp >= 0) && !a.cst, pb = (b.tex >= 0 || b.samp >= 0) && !b.cst;
+    if (!pa || !pb || (a.tex >= 0 && b.tex >= 0) || (a.samp >= 0 && b.samp >= 0)) return false;
+    o = Sym{}; o.tex = a.tex >= 0 ? a.tex : b.tex; o.samp = a.samp >= 0 ? a.samp : b.samp;
+    return true;
+}
 
 class Translator {
 public:
@@ -138,7 +156,7 @@ private:
     uint32_t lmem_words_ = 0;
     struct TexEnt { int idx, samp; TexKind kind; bool weak, used; };
     std::vector<TexEnt> texs_;
-    struct ImgEnt { int idx; bool used; };
+    struct ImgEnt { int idx; bool used; int use; };      // use: 1 = loaded, 2 = stored
     std::vector<ImgEnt> imgs_;
     std::map<int, const char*> img_types_;
     int indent_ = 1;
@@ -149,6 +167,8 @@ private:
     void line(const std::string& s) { if (!dry_) body_ += std::string(size_t(indent_) * 2, ' ') + s + "\n"; }
     static std::string fmt(const char* f, ...) NVN_TR_PRINTF_M;
     void need(const char* name);
+    void ext(const char* name) { exts_.insert(name); }
+    std::set<std::string> exts_;
 
     std::string R(int r) { if (r == RZ) return "0u"; regs_.insert(r); return "R" + std::to_string(r); }
     std::string Fl(int r) { if (r == RZ) return "0.0"; return "uintBitsToFloat(" + R(r) + ")"; }
@@ -210,6 +230,7 @@ private:
     void analyse_values();
     void emit_program();
     void insn(const Insn& in);
+    void run_insn(const Insn& in) { try { insn(in); } catch (Fail& f) { f.msg += fmt(" (instruction %016" PRIx64 " at 0x%x)", in.w, in.pc); throw; } }
     void emit_exit_outputs();
     void emit_tex(uint64_t w, std::string_view name, bool bindless);
     void emit_txq(uint64_t w, bool bindless);
@@ -219,9 +240,13 @@ private:
     int handle_of(int reg, int& samp_out, bool& ok);
     void emit_cvt(uint64_t w, std::string_view name, char kind);
     void emit_half(uint64_t w, std::string_view name, char kind);
+    void emit_hset(uint64_t w, std::string_view name, char kind);
+    void emit_double(uint64_t w, std::string_view name, char kind);
+    void emit_mem(uint64_t w, bool store, bool shared);
+    void emit_atoms(uint64_t w, bool cas);
+    uint32_t smem_words_ = 0;
     void emit_lop3(uint64_t w, char kind);
     void emit_xmad(uint64_t w, char kind);
-    void emit_ldst_local(uint64_t w, bool store);
     void emit_ldc(uint64_t w);
     std::string assemble();
     std::string sampler_type(const TexKind& k) const;
@@ -241,6 +266,8 @@ const std::map<std::string, const char*>& helper_sources() {
     static const std::map<std::string, const char*> m = {
         {"f2i_s", "int f2i_s(float x) { if (isnan(x)) return 0; if (x >= 2147483648.0) return 2147483647; if (x <= -2147483648.0) return int(0x80000000u); return int(x); }\n"},
         {"f2i_u", "uint f2i_u(float x) { if (!(x > 0.0)) return 0u; if (x >= 4294967296.0) return 0xffffffffu; return uint(x); }\n"},
+        {"f2i_sd", "int f2i_sd(double x) { if (isnan(x)) return 0; if (x >= 2147483648.0lf) return 2147483647; if (x <= -2147483648.0lf) return int(0x80000000u); return int(x); }\n"},
+        {"f2i_ud", "uint f2i_ud(double x) { if (!(x > 0.0lf)) return 0u; if (x >= 4294967296.0lf) return 0xffffffffu; return uint(x); }\n"},
         {"bfe_u", "uint bfe_u(uint a, uint pl) { uint pos = pl & 255u, len = (pl >> 8) & 255u; if (len == 0u || pos >= 32u) return 0u; uint v = a >> pos; return len >= 32u ? v : (v & ((1u << len) - 1u)); }\n"},
         {"bfe_s", "uint bfe_s(uint a, uint pl) { uint pos = pl & 255u, len = (pl >> 8) & 255u; if (len == 0u) return 0u; uint top = min(pos + len, 32u) - 1u; int v = int(a) << int(31u - top); return uint(v >> int(min(31u - top + pos, 31u))); }\n"},
         {"bfi_", "uint bfi_(uint ins, uint pl, uint base) { uint pos = pl & 255u, len = (pl >> 8) & 255u; if (pos >= 32u || len == 0u) return base; uint m = (len >= 32u ? 0xffffffffu : ((1u << len) - 1u)) << pos; return (base & ~m) | ((ins << pos) & m); }\n"},
@@ -248,6 +275,7 @@ const std::map<std::string, const char*>& helper_sources() {
         {"shl64", "uvec2 shl64(uvec2 v, uint n) { if (n == 0u) return v; if (n < 32u) return uvec2(v.x << n, (v.y << n) | (v.x >> (32u - n))); if (n < 64u) return uvec2(0u, v.x << (n - 32u)); return uvec2(0u); }\n"},
         {"shr64", "uvec2 shr64(uvec2 v, uint n, bool sgn) { uint fill = sgn ? uint(int(v.y) >> 31) : 0u; if (n == 0u) return v; if (n < 32u) return uvec2((v.x >> n) | (v.y << (32u - n)), sgn ? uint(int(v.y) >> int(n)) : (v.y >> n)); if (n < 64u) return uvec2(sgn ? uint(int(v.y) >> int(n - 32u)) : (v.y >> (n - 32u)), fill); return uvec2(fill); }\n"},
         {"prmt_", "uint prmt_(uint a, uint sel, uint b) { uint r = 0u; for (uint i = 0u; i < 4u; i++) { uint s = (sel >> (4u * i)) & 15u; uint src = (s & 4u) != 0u ? b : a; uint by = (src >> (8u * (s & 3u))) & 255u; if ((s & 8u) != 0u) by = (by & 128u) != 0u ? 255u : 0u; r |= by << (8u * i); } return r; }\n"},
+        {"prmt_m", "uint prmt_m(uint a, uint b, uint c, uint mode) { uint k = c & 3u, r = 0u; for (uint i = 0u; i < 4u; i++) { uint idx = mode == 1u ? k + i : mode == 2u ? 4u + ((k - i) & 3u) : mode == 4u ? max(i, k) : min(i, k); uint by = ((idx < 4u ? a : b) >> (8u * (idx & 3u))) & 255u; r |= by << (8u * i); } return r; }\n"},
         {"flo_", "uint flo_(uint x, bool sgn, bool shamt) { int m = sgn ? findMSB(int(x)) : findMSB(x); if (m < 0) return 0xffffffffu; return shamt ? uint(31 - m) : uint(m); }\n"},
         {"sext_", "uint sext_(uint x, uint bits_) { return uint(int(x << (32u - bits_)) >> int(32u - bits_)); }\n"},
         {"quad", "uint quad_lane() { return (uint(gl_FragCoord.x) & 1u) | ((uint(gl_FragCoord.y) & 1u) << 1); }\n"
@@ -314,6 +342,21 @@ int Translator::handle_of(int reg, int& samp_out, bool& ok) {
     if (!ok) { samp_out = -1; return -1; }
     samp_out = sym_.r[reg].samp;
     return sym_.r[reg].tex;
+}
+
+static const char* sr_name(uint32_t sr) {          // special-register names of the Maxwell ISA (envytools gm107)
+    switch (sr) {
+    case 0x00: return "SR_LANEID"; case 0x01: return "SR_CLOCK"; case 0x02: return "SR_VIRTCFG"; case 0x03: return "SR_VIRTID";
+    case 0x10: return "SR_PRIM_TYPE"; case 0x11: return "SR_INVOCATION_ID"; case 0x12: return "SR_Y_DIRECTION"; case 0x13: return "SR_THREAD_KILL";
+    case 0x14: return "SR_SHADER_TYPE"; case 0x18: case 0x19: case 0x1a: case 0x1b: return "SR_MACHINE_ID"; case 0x1c: return "SR_AFFINITY"; case 0x1d: return "SR_INVOCATION_INFO";
+    case 0x1e: return "SR_WSCALEFACTOR_XY"; case 0x1f: return "SR_WSCALEFACTOR_Z"; case 0x20: return "SR_TID"; case 0x21: return "SR_TID.X"; case 0x22: return "SR_TID.Y"; case 0x23: return "SR_TID.Z";
+    case 0x24: return "SR_CTA_PARAM"; case 0x25: return "SR_CTAID.X"; case 0x26: return "SR_CTAID.Y"; case 0x27: return "SR_CTAID.Z"; case 0x28: return "SR_NTID";
+    case 0x29: return "SR_CIRQUEUEINCRMINUSONE"; case 0x2a: return "SR_NLATC"; case 0x30: return "SR_SWINLO"; case 0x31: return "SR_SWINSZ"; case 0x32: return "SR_SMEMSZ";
+    case 0x33: return "SR_SMEMBANKS"; case 0x34: return "SR_LWINLO"; case 0x35: return "SR_LWINSZ"; case 0x36: return "SR_LMEMLOSZ"; case 0x37: return "SR_LMEMHIOFF";
+    case 0x38: return "SR_EQMASK"; case 0x39: return "SR_LTMASK"; case 0x3a: return "SR_LEMASK"; case 0x3b: return "SR_GTMASK"; case 0x3c: return "SR_GEMASK"; case 0x3d: return "SR_REGALLOC";
+    case 0x50: return "SR_CLOCKLO"; case 0x51: return "SR_CLOCKHI"; case 0x52: return "SR_GLOBALTIMERLO"; case 0x53: return "SR_GLOBALTIMERHI";
+    default: return "SR_?";
+    }
 }
 
 static const char* kComp[4] = {"x", "y", "z", "w"};
@@ -485,20 +528,21 @@ void Translator::emit_txq(uint64_t w, bool bindless) {
     line("}");
 }
 
-// SUST.P (formatted image store, bindless). Image loads need a format layout qualifier GLSL cannot know; not implemented.
+// SUST.P / SULD.P: formatted image store / load, bindless (handle register) or with the handle in c[2][imm13]. The raw (.D) forms and surface atomics are not implemented.
 void Translator::emit_su(uint64_t w, std::string_view name) {
-    if (name != "SustB" && name != "Sust") fail("surface instruction %s is not implemented", std::string(name).c_str());
-    bool bindless = name == "SustB";
+    bool store = name == "SustB" || name == "Sust", load = name == "SuldB" || name == "Suld";
+    if (!store && !load) fail("surface instruction %s (raw / atomic access) is not implemented", std::string(name).c_str());
+    bool bindless = name.back() == 'B';
     uint32_t target = bits(w, 32, 4);
     int rd_ = int(bits(w, 0, 8)), ra = int(bits(w, 8, 8));
     int idx = -1, samp = -1; bool ok = true;
     if (bindless) idx = handle_of(int(bits(w, 39, 8)), samp, ok);
-    else { uint32_t word = bits(w, 36, 13); if (word < 8 || word >= 0x100 || ((word - 8) & 1)) fail("SUST with c[2] word 0x%x", word); idx = int((word - 8) / 2); }
-    if (!ok) { if (dry_) return; fail("SUST handle register R%d does not come from the c[2] table", int(bits(w, 39, 8))); }
+    else { uint32_t word = bits(w, 36, 13); if (word < 8 || word >= 0x100 || ((word - 8) & 1)) fail("%s with c[2] word 0x%x", std::string(name).c_str(), word); idx = int((word - 8) / 2); }
+    if (!ok) { if (dry_) return; fail("%s handle register R%d does not come from the c[2] table", std::string(name).c_str(), int(bits(w, 39, 8))); }
     int k = -1;
     for (size_t i = 0; i < imgs_.size(); i++) if (imgs_[i].idx == idx) k = int(i);
-    if (k < 0) { imgs_.push_back({idx, false}); k = int(imgs_.size()) - 1; }
-    if (!dry_) imgs_[size_t(k)].used = true;
+    if (k < 0) { imgs_.push_back({idx, false, 0}); k = int(imgs_.size()) - 1; }
+    if (!dry_) { imgs_[size_t(k)].used = true; imgs_[size_t(k)].use |= store ? 2 : 1; }
     const char* type; int nc;
     switch (target) {
     case 0: type = "image1D"; nc = 1; break;
@@ -506,14 +550,21 @@ void Translator::emit_su(uint64_t w, std::string_view name) {
     case 6: type = "image2D"; nc = 2; break;
     case 8: type = "image2DArray"; nc = 3; break;
     case 10: type = "image3D"; nc = 3; break;
-    default: fail("SUST target %u", target);
+    default: fail("%s target %u", std::string(name).c_str(), target);
     }
     img_types_[k] = type;
     std::string P;
     for (int i = 0; i < nc; i++) P += (i ? ", " : "") + std::string("int(") + R(regn(ra, i)) + ")";
     P = nc == 1 ? P : "ivec" + std::to_string(nc) + "(" + P + ")";
-    std::string v = "vec4(" + Fl(regn(rd_, 0)) + ", " + Fl(regn(rd_, 1)) + ", " + Fl(regn(rd_, 2)) + ", " + Fl(regn(rd_, 3)) + ")";
-    line(guard(w) + "imageStore(img" + std::to_string(k) + ", " + P + ", " + v + ");");
+    if (store) {
+        std::string v = "vec4(" + Fl(regn(rd_, 0)) + ", " + Fl(regn(rd_, 1)) + ", " + Fl(regn(rd_, 2)) + ", " + Fl(regn(rd_, 3)) + ")";
+        line(guard(w) + "imageStore(img" + std::to_string(k) + ", " + P + ", " + v + ");");
+    } else {
+        ext("GL_EXT_shader_image_load_formatted");
+        line(open(w) + " vec4 t_ = imageLoad(img" + std::to_string(k) + ", " + P + ");");
+        store_mask(rd_, bits(w, 20, 4));
+        line("}");
+    }
 }
 
 // F2F / F2I / I2F / I2I
@@ -539,6 +590,47 @@ void Translator::emit_cvt(uint64_t w, std::string_view name, char kind) {
         else fail("%s from a 64-bit float source", std::string(name).c_str());
         return absneg(f, abs_, neg);
     };
+    if ((name == "F2f" || name == "F2i" || name == "I2f") && (ssz == 3 || dsz == 3) && !(name == "F2i" && dsz == 3) && !(name == "I2f" && ssz == 3)) {
+        // double precision source / destination (register pairs)
+        int rb = int(bits(w, 20, 8));
+        auto dsrc = [&]() -> std::string {
+            if (kind == 'R') return rb == RZ ? std::string("0.0lf") : "packDouble2x32(uvec2(" + R(rb) + ", " + R(rb + 1) + "))";
+            if (kind == 'C') { uint32_t bank = bits(w, 34, 5), word = bits(w, 20, 14); return "packDouble2x32(uvec2(" + cbuf(bank, word) + ", " + cbuf(bank, word + 1) + "))"; }
+            return "packDouble2x32(uvec2(0u, " + ulit(uint32_t(imm20(w)) << 12) + "))";
+        };
+        auto putd = [&](const std::string& e) {
+            if (d == RZ) return;
+            kill(d); kill(d + 1);
+            line(open(w) + " uvec2 t_ = unpackDouble2x32(" + e + ");");
+            line("  " + R(d) + " = t_.x; " + R(d + 1) + " = t_.y;");
+            line("}");
+        };
+        auto rnd = [&](const std::string& e, bool ri) { if (!ri) return e; const char* fn[4] = {"roundEven", "floor", "ceil", "trunc"}; return std::string(fn[rm]) + "(" + e + ")"; };
+        if (name == "F2f") {
+            std::string src = ssz == 3 ? dsrc() : ssz == 2 ? "double(uintBitsToFloat(" + srcw + "))" : "double(unpackHalf2x16(" + srcw + ")[" + (bit(w, 41) ? "1" : "0") + "])";
+            src = rnd(absneg(src, abs_, neg), bit(w, 42));
+            if (dsz == 3) putd(src);
+            else if (dsz == 2) set_f(w, d, sat("float(" + src + ")", bit(w, 50)));
+            else set_u(w, d, "packHalf2x16(vec2(float(" + src + "), 0.0))");
+        } else if (name == "F2i") {
+            std::string f = rnd(absneg(dsrc(), abs_, neg), true);
+            bool sgn = bit(w, 12);
+            std::string e;
+            if (sgn) { need("f2i_sd"); const char* lo[3] = {"-128", "-32768", ""}; const char* hi[3] = {"127", "32767", ""};
+                       e = dsz == 2 ? "uint(f2i_sd(" + f + "))" : "uint(clamp(f2i_sd(" + f + "), " + lo[dsz] + ", " + hi[dsz] + "))"; }
+            else { need("f2i_ud"); const char* hi[3] = {"255u", "65535u", ""}; e = dsz == 2 ? "f2i_ud(" + f + ")" : "min(f2i_ud(" + f + "), " + hi[dsz] + ")"; }
+            set_u(w, d, e);
+        } else {   // I2F to f64
+            bool sgn = bit(w, 13);
+            std::string v = srcw;
+            if (ssz < 2) { uint32_t sel = bits(w, 41, 2); v = ssz == 0 ? "((" + srcw + " >> " + std::to_string(8 * sel) + "u) & 0xffu)" : "((" + srcw + " >> " + std::to_string(16 * (sel & 1)) + "u) & 0xffffu)"; if (sgn) { need("sext_"); v = "sext_(" + v + ", " + std::to_string(8u << ssz) + "u)"; } }
+            std::string f = sgn ? "double(int(" + v + "))" : "double(" + v + ")";
+            if (sgn && abs_) f = "abs(" + f + ")";
+            if (neg) f = "(-" + f + ")";
+            putd(f);
+        }
+        return;
+    }
     if (name == "F2f") {
         if (dsz != 2 && dsz != 1) fail("F2F to a 64-bit float");
         std::string f = as_float();
@@ -607,61 +699,264 @@ void Translator::emit_cvt(uint64_t w, std::string_view name, char kind) {
     }
 }
 
-// ---- packed fp16 (HADD2 / HMUL2 / HFMA2), register and constant forms -------------------------------------------------------------------------
+// ---- packed fp16 (HADD2 / HMUL2 / HFMA2 and the comparisons HSET2 / HSETP2), register / constant / 9-bit-immediate / 32-bit-immediate forms ------------------------------
+// Operand swizzle of a 32-bit register holding two halves: 0 = (h0, h1), 1 = f32 (converted, both lanes), 2 = (h0, h0), 3 = (h1, h1)
+static std::string half_vec(const std::string& word, uint32_t mode) {
+    std::string u = "unpackHalf2x16(" + word + ")";
+    switch (mode) {
+    case 0: return u;
+    case 1: return "vec2(uintBitsToFloat(" + word + "))";
+    case 2: return "vec2(" + u + ".x)";
+    default: return "vec2(" + u + ".y)";
+    }
+}
+static std::string half_mod(std::string e, bool neg, bool abs_) { if (abs_) e = "abs(" + e + ")"; if (neg) e = "(-" + e + ")"; return e; }
+// 9-bit immediate of the I forms: the top nine bits of a binary16 (sign separate), i.e. imm9 << 6
+static uint32_t half_imm9(uint64_t w, int lo, int signbit) { return (bits(w, lo, 9) << 6) | (bit(w, signbit) ? 0x8000u : 0u); }
+static std::string half_lit(uint32_t packed) { char b[40]; std::snprintf(b, sizeof b, "unpackHalf2x16(0x%08xu)", packed); return b; }
+
 void Translator::emit_half(uint64_t w, std::string_view name, char kind) {
     int d = int(bits(w, 0, 8)), a = int(bits(w, 8, 8));
-    bool rform = kind == 'R';
-    if (kind != 'R' && kind != 'C') fail("%s form %s is not implemented", std::string(name).c_str(), "(immediate)");
-    // operand as vec2 under a swizzle mode: 0 = (h0, h1), 1 = f32 (converted, both lanes), 2 = (h0, h0), 3 = (h1, h1)
-    auto vec2_of = [&](const std::string& word, uint32_t mode) {
-        std::string u = "unpackHalf2x16(" + word + ")";
-        switch (mode) {
-        case 0: return u;
-        case 1: return "vec2(uintBitsToFloat(" + word + "))";
-        case 2: return "vec2(" + u + ".x)";
-        default: return "vec2(" + u + ".y)";
-        }
-    };
+    bool is_add = name == "Hadd2" || name == "Hadd232i", is_mul = name == "Hmul2" || name == "Hmul232i", is_fma = name == "Hfma2";
+    bool i32 = kind == 'i';
+    if (kind != 'R' && kind != 'C' && kind != 'I' && kind != 'i' && kind != 'c') fail("%s form", std::string(name).c_str());
     std::string A, B, C;
-    auto fin = [&](std::string e, bool neg, bool abs_) { if (abs_) e = "abs(" + e + ")"; if (neg) e = "(-" + e + ")"; return e; };
-    if (name == "Hadd2" || name == "Hmul2" || name == "Hfma2") {
+    bool sat_ = false; uint32_t dmode = 0;
+    if (i32) {
+        // 32I: Ra (swizzle bits 53-54, neg bit 56 of HADD2), a pair of 16-bit immediates (low half bits 20-35, high half bits 36-51)
+        uint32_t amode = bits(w, 53, 2);
+        A = half_mod(half_vec(R(a), amode), is_add && bit(w, 56), false);
+        B = half_lit(bits(w, 20, 16) | (bits(w, 36, 16) << 16));
+        if (is_fma) C = half_mod("unpackHalf2x16(" + R(d) + ")", bit(w, 52), false);
+        else sat_ = bit(w, 52);
+    } else if (kind == 'R') {
+        uint32_t amode = bits(w, 47, 2), bmode = bits(w, 28, 2);
+        bool nega = !is_mul && bit(w, 43), absa = bit(w, 44);
+        std::string rb = R(int(bits(w, 20, 8)));
+        A = half_mod(half_vec(R(a), amode), nega && !is_fma, absa && !is_fma);
+        B = half_mod(half_vec(rb, bmode), bit(w, 31), is_fma ? false : bit(w, 30));
+        if (is_fma) C = half_mod(half_vec(R(int(bits(w, 39, 8))), bits(w, 35, 2)), bit(w, 30), false);
+        sat_ = bit(w, 32); dmode = bits(w, 49, 2);
+    } else {
+        // C / I / Rc forms: A swizzle 47-48; B = c[] (C), two 9-bit immediates (I) or R39 (Rc); HFMA2's C = R39 (C, I) or c[] (Rc), swizzle bits 53-54, neg bit 51
         uint32_t amode = bits(w, 47, 2);
-        bool nega, absa, negb, absb; uint32_t bmode = 0;
-        bool is_add = name == "Hadd2", is_mul = name == "Hmul2";
-        if (rform) {
-            nega = !is_mul && bit(w, 43); absa = bit(w, 44); negb = bit(w, 31); absb = bit(w, 30); bmode = bits(w, 28, 2);
-            if (name == "Hfma2") { nega = false; absa = false; absb = false; negb = bit(w, 31); }
+        bool nega = !is_fma && bit(w, 43), absa = !is_fma && bit(w, 44);
+        A = half_mod(half_vec(R(a), amode), nega, absa);
+        std::string cb = (kind == 'C' || kind == 'c') ? cbuf(bits(w, 34, 5), bits(w, 20, 14)) : "0u";
+        if (kind == 'I') B = half_lit(half_imm9(w, 20, 29) | (half_imm9(w, 30, 56) << 16));            // the sign bits 29 / 56 belong to the immediates
+        else if (kind == 'C') B = half_mod("unpackHalf2x16(" + cb + ")", !is_mul && bit(w, 56), !is_fma && bit(w, 54));
+        else B = half_mod(half_vec(R(int(bits(w, 39, 8))), bits(w, 53, 2)), bit(w, 56), false);
+        if (is_fma) {
+            if (kind == 'c') C = half_mod("unpackHalf2x16(" + cb + ")", bit(w, 51), false);
+            else C = half_mod(half_vec(R(int(bits(w, 39, 8))), bits(w, 53, 2)), bit(w, 51), false);
+        }
+        sat_ = bit(w, 52); dmode = bits(w, 49, 2);
+    }
+    std::string e = is_add ? A + " + " + B : is_mul ? A + " * " + B : "fma(" + A + ", " + B + ", " + C + ")";
+    if (sat_) e = "clamp(" + e + ", 0.0, 1.0)";
+    line(open(w) + " vec2 h_ = " + e + ";");
+    if (d != RZ) {
+        kill(d);
+        if (dmode == 0) line("  " + R(d) + " = packHalf2x16(h_);");
+        else if (dmode == 1) line("  " + R(d) + " = floatBitsToUint(h_.x);");
+        else if (dmode == 2) line("  " + R(d) + " = (" + R(d) + " & 0xffff0000u) | (packHalf2x16(h_) & 0xffffu);");
+        else line("  " + R(d) + " = (" + R(d) + " & 0xffffu) | (packHalf2x16(h_) << 16);");
+    }
+    line("}");
+}
+
+// HSET2 / HSETP2: per-half comparison. cmp: 4-bit float condition (as FSETP), operands as above
+void Translator::emit_hset(uint64_t w, std::string_view name, char kind) {
+    bool setp = name == "Hsetp2";
+    if (kind != 'R' && kind != 'C' && kind != 'I') fail("%s form", std::string(name).c_str());
+    uint32_t cmp, bop = bits(w, 45, 2); bool hand = false, bf, nega = bit(w, 43), absa = bit(w, 44);
+    std::string A, B;
+    uint32_t amode = bits(w, 47, 2);
+    if (kind == 'R') {
+        cmp = bits(w, 35, 4); hand = bit(w, 49); bf = bit(w, 49);
+        B = half_mod(half_vec(R(int(bits(w, 20, 8))), bits(w, 28, 2)), bit(w, 31), bit(w, 30));
+    } else {
+        cmp = bits(w, 49, 4); hand = bit(w, 53); bf = bit(w, 53);
+        if (kind == 'I') B = half_lit(half_imm9(w, 20, 29) | (half_imm9(w, 30, 56) << 16));
+        else B = half_mod("unpackHalf2x16(" + cbuf(bits(w, 34, 5), bits(w, 20, 14)) + ")", bit(w, 56), bit(w, 54));
+    }
+    A = half_mod(half_vec(R(int(bits(w, 8, 8))), amode), nega, absa);
+    line(open(w) + " vec2 a_ = " + A + ", b_ = " + B + ";");
+    auto c1 = [&](const char* c) {
+        std::string x = std::string("a_.") + c, y = std::string("b_.") + c;
+        std::string nan = "(isnan(" + x + ") || isnan(" + y + "))", num = "(!isnan(" + x + ") && !isnan(" + y + "))";
+        static const char* o[7] = {"false", "<", "==", "<=", ">", "!=", ">="};
+        if (cmp == 0) return std::string("false");
+        if (cmp == 15) return std::string("true");
+        if (cmp == 7) return num;
+        if (cmp == 8) return nan;
+        if (cmp <= 6) return "(" + x + " " + o[cmp] + " " + y + " && " + num + ")";
+        return "(" + x + " " + o[cmp - 8] + " " + y + " || " + nan + ")";
+    };
+    line("  bool c0_ = " + c1("x") + ", c1_ = " + c1("y") + ";");
+    if (setp) {
+        std::string q = P(int(bits(w, 39, 3)), bit(w, 42));
+        auto bo = [&](const std::string& x) { return bop == 0 ? "(" + x + " && " + q + ")" : bop == 1 ? "(" + x + " || " + q + ")" : "(" + x + " != " + q + ")"; };
+        if (bop > 2) fail("HSETP2 boolean op %u", bop);
+        int p1 = int(bits(w, 3, 3)), p2 = int(bits(w, 0, 3));
+        if (hand) {
+            if (p1 != 7) { preds_.insert(p1); line("  P" + std::to_string(p1) + " = " + bo("(c0_ && c1_)") + ";"); }
+            if (p2 != 7) { preds_.insert(p2); line("  P" + std::to_string(p2) + " = " + bo("!(c0_ && c1_)") + ";"); }
         } else {
-            nega = !is_mul && bit(w, 43); absa = bit(w, 44); negb = !is_mul && bit(w, 56); absb = bit(w, 54);
-            if (name == "Hfma2") { nega = false; absa = false; negb = bit(w, 56); absb = false; }
+            if (p1 != 7) { preds_.insert(p1); line("  P" + std::to_string(p1) + " = " + bo("c0_") + ";"); }
+            if (p2 != 7) { preds_.insert(p2); line("  P" + std::to_string(p2) + " = " + bo("c1_") + ";"); }
         }
-        std::string bw = rform ? R(int(bits(w, 20, 8))) : cbuf(bits(w, 34, 5), bits(w, 20, 14));
-        A = fin(vec2_of(R(a), amode), nega, absa);
-        B = fin(rform ? vec2_of(bw, bmode) : "unpackHalf2x16(" + bw + ")", negb, absb);
-        std::string e;
-        if (is_add) e = A + " + " + B;
-        else if (is_mul) e = A + " * " + B;
-        else {
-            if (!rform) fail("HFMA2 with a constant multiplier");
-            uint32_t cmode = bits(w, 35, 2);
-            C = fin(vec2_of(R(int(bits(w, 39, 8))), cmode), bit(w, 30), false);
-            e = "fma(" + A + ", " + B + ", " + C + ")";
-        }
-        bool sat_ = rform ? bit(w, 32) : bit(w, 52);
-        if (sat_) e = "clamp(" + e + ", 0.0, 1.0)";
-        uint32_t dmode = bits(w, 49, 2);
-        line(open(w) + " vec2 h_ = " + e + ";");
+    } else {
+        int d = int(bits(w, 0, 8));
+        std::string q = P(int(bits(w, 39, 3)), bit(w, 42));
+        if (bop > 2) fail("HSET2 boolean op %u", bop);
+        auto bo = [&](const std::string& x) { return bop == 0 ? "(" + x + " && " + q + ")" : bop == 1 ? "(" + x + " || " + q + ")" : "(" + x + " != " + q + ")"; };
         if (d != RZ) {
             kill(d);
-            if (dmode == 0) line("  " + R(d) + " = packHalf2x16(h_);");
-            else if (dmode == 1) line("  " + R(d) + " = floatBitsToUint(h_.x);");
-            else if (dmode == 2) line("  " + R(d) + " = (" + R(d) + " & 0xffff0000u) | (packHalf2x16(h_) & 0xffffu);");
-            else line("  " + R(d) + " = (" + R(d) + " & 0xffffu) | (packHalf2x16(h_) << 16);");
+            std::string t = bf ? "0x3c00u" : "0xffffu";
+            line("  " + R(d) + " = (" + bo("c0_") + " ? " + t + " : 0u) | ((" + bo("c1_") + " ? " + t + " : 0u) << 16);");
+        }
+    }
+    line("}");
+}
+
+// ---- double precision (register pairs Rn, Rn+1) --------------------------------------------------------------------------------------------------
+static std::string float_cmp(uint32_t comp, const std::string& A, const std::string& B) {
+    std::string nan = "(isnan(" + A + ") || isnan(" + B + "))", num = "(!isnan(" + A + ") && !isnan(" + B + "))";
+    static const char* o[7] = {"false", "<", "==", "<=", ">", "!=", ">="};
+    if (comp == 0) return "false";
+    if (comp == 15) return "true";
+    if (comp == 7) return num;
+    if (comp == 8) return nan;
+    if (comp <= 6) return "(" + A + " " + o[comp] + " " + B + " && " + num + ")";
+    return "(" + A + " " + o[comp - 8] + " " + B + " || " + nan + ")";
+}
+
+void Translator::emit_double(uint64_t w, std::string_view name, char kind) {
+    int d = int(bits(w, 0, 8)), a = int(bits(w, 8, 8));
+    auto dreg = [&](int r) { return r == RZ ? std::string("0.0lf") : "packDouble2x32(uvec2(" + R(r) + ", " + R(r + 1) + "))"; };
+    auto dsrc = [&](char k, int r20) -> std::string {          // second operand: register pair, constant pair or the high bits as immediate
+        if (k == 'R') return dreg(r20);
+        if (k == 'C') { uint32_t bank = bits(w, 34, 5), word = bits(w, 20, 14); return "packDouble2x32(uvec2(" + cbuf(bank, word) + ", " + cbuf(bank, word + 1) + "))"; }
+        return "packDouble2x32(uvec2(0u, " + ulit(uint32_t(imm20(w)) << 12) + "))";
+    };
+    auto mod = [](std::string e, bool neg, bool abs_) { if (abs_) e = "abs(" + e + ")"; if (neg) e = "(-" + e + ")"; return e; };
+    auto put = [&](const std::string& e) {
+        if (d == RZ) return;
+        kill(d); kill(d + 1);
+        line(open(w) + " uvec2 t_ = unpackDouble2x32(" + e + ");");
+        line("  " + R(d) + " = t_.x; " + R(d + 1) + " = t_.y;");
+        line("}");
+    };
+    if (kind != 'R' && kind != 'C' && kind != 'I' && kind != 'c') fail("%s form", std::string(name).c_str());
+    if (name == "Dadd") {
+        put(mod(dreg(a), bit(w, 48), bit(w, 46)) + " + " + mod(dsrc(kind, int(bits(w, 20, 8))), bit(w, 45), bit(w, 49)));
+    } else if (name == "Dmul") {
+        put(dreg(a) + " * " + mod(dsrc(kind, int(bits(w, 20, 8))), bit(w, 48), false));
+    } else if (name == "Dfma") {
+        std::string B, C; int r39 = int(bits(w, 39, 8));
+        if (kind == 'c') { B = dreg(r39); uint32_t bank = bits(w, 34, 5), word = bits(w, 20, 14); C = "packDouble2x32(uvec2(" + cbuf(bank, word) + ", " + cbuf(bank, word + 1) + "))"; }
+        else { B = dsrc(kind, int(bits(w, 20, 8))); C = dreg(r39); }
+        put("fma(" + dreg(a) + ", " + mod(B, bit(w, 48), false) + ", " + mod(C, bit(w, 49), false) + ")");
+    } else if (name == "Dmnmx") {
+        std::string A = mod(dreg(a), bit(w, 48), bit(w, 46)), B = mod(dsrc(kind, int(bits(w, 20, 8))), bit(w, 45), bit(w, 49));
+        put("(" + P(int(bits(w, 39, 3)), bit(w, 42)) + " ? min(" + A + ", " + B + ") : max(" + A + ", " + B + "))");
+    } else if (name == "Dset" || name == "Dsetp") {
+        bool set = name == "Dset";
+        std::string A = set ? mod(dreg(a), bit(w, 43), bit(w, 54)) : mod(dreg(a), bit(w, 43), bit(w, 7));
+        std::string B = set ? mod(dsrc(kind, int(bits(w, 20, 8))), bit(w, 53), bit(w, 44)) : mod(dsrc(kind, int(bits(w, 20, 8))), bit(w, 6), bit(w, 44));
+        std::string cmp = float_cmp(bits(w, 48, 4), A, B);
+        uint32_t bop = bits(w, 45, 2);
+        if (bop > 2) fail("%s boolean op %u", std::string(name).c_str(), bop);
+        std::string q = P(int(bits(w, 39, 3)), bit(w, 42));
+        auto bo = [&](const std::string& x) { return bop == 0 ? "(" + x + " && " + q + ")" : bop == 1 ? "(" + x + " || " + q + ")" : "(" + x + " != " + q + ")"; };
+        if (set) set_u(w, d, "(" + bo(cmp) + " ? " + (bit(w, 52) ? "0x3f800000u" : "0xffffffffu") + " : 0u)");
+        else {
+            int p1 = int(bits(w, 3, 3)), p2 = int(bits(w, 0, 3));
+            line(open(w) + " bool c_ = " + cmp + ";");
+            if (p1 != 7) { preds_.insert(p1); line("  P" + std::to_string(p1) + " = " + bo("c_") + ";"); }
+            if (p2 != 7) { preds_.insert(p2); line("  P" + std::to_string(p2) + " = " + bo("!c_") + ";"); }
+            line("}");
+        }
+    }
+}
+
+// ---- LDS / STS (shared memory, compute) and LDL / STL (per-invocation spill space): one `uint` array each, 8..128-bit accesses ------------------------------
+void Translator::emit_mem(uint64_t w, bool store, bool shared) {
+    if (shared && sph_.stage != kStageCompute) fail("%s outside a compute shader", store ? "STS" : "LDS");
+    const char* arr = shared ? "smem" : "lmem";
+    uint32_t& words = shared ? smem_words_ : lmem_words_;
+    const uint32_t dyn = shared ? 8192 : 1024;
+    int rd_ = int(bits(w, 0, 8)), ra = int(bits(w, 8, 8));
+    uint32_t type = bits(w, 48, 3);
+    if (type > 6) fail("memory access type %u", type);
+    int32_t off = sbits(w, 20, 24);
+    std::string last = std::to_string(dyn - 1) + "u";
+    if (type >= 4) {
+        int n = type == 4 ? 1 : type == 5 ? 2 : 4;
+        if (ra == RZ) {
+            for (int i = 0; i < n; i++) {
+                uint32_t wi = uint32_t((off + 4 * i) >> 2);
+                words = std::max(words, wi + 1);
+                if (store) line(guard(w) + fmt("%s[%u] = ", arr, wi) + R(regn(rd_, i)) + ";");
+                else if (rd_ + i != RZ) { kill(rd_ + i); line(guard(w) + R(rd_ + i) + fmt(" = %s[%u];", arr, wi)); }
+            }
+            return;
+        }
+        words = std::max(words, dyn);
+        line(open(w) + " uint ma_ = (" + R(ra) + " + " + ulit(uint32_t(off)) + ") >> 2u;");
+        for (int i = 0; i < n; i++) {
+            std::string at = std::string(arr) + "[min(ma_ + " + std::to_string(i) + "u, " + last + ")]";
+            if (store) line("  " + at + " = " + R(regn(rd_, i)) + ";");
+            else if (rd_ + i != RZ) { kill(rd_ + i); line("  " + R(rd_ + i) + " = " + at + ";"); }
         }
         line("}");
         return;
     }
-    fail("%s is not implemented", std::string(name).c_str());
+    // 8 / 16-bit access: type 0 u8, 1 s8, 2 u16, 3 s16
+    bool half = type >= 2, sgn = type & 1;
+    words = std::max(words, ra == RZ ? uint32_t(off >> 2) + 1 : dyn);
+    line(open(w) + " uint mb_ = " + (ra == RZ ? ulit(uint32_t(off)) : "(" + R(ra) + " + " + ulit(uint32_t(off)) + ")") + ";");
+    line("  uint mi_ = min(mb_ >> 2u, " + last + "), ms_ = (mb_ & 3u) * 8u;");
+    std::string at = std::string(arr) + "[mi_]";
+    if (store) {
+        line(std::string("  uint mm_ = ") + (half ? "0xffffu" : "0xffu") + " << ms_;");
+        if (shared) line("  atomicAnd(" + at + ", ~mm_); atomicOr(" + at + ", (" + R(rd_) + " << ms_) & mm_);");
+        else line("  " + at + " = (" + at + " & ~mm_) | ((" + R(rd_) + " << ms_) & mm_);");
+    } else if (rd_ != RZ) {
+        kill(rd_);
+        std::string v = "((" + at + " >> ms_) & " + (half ? "0xffffu" : "0xffu") + ")";
+        if (sgn) { need("sext_"); v = "sext_(" + v + ", " + (half ? "16u" : "8u") + ")"; }
+        line("  " + R(rd_) + " = " + v + ";");
+    }
+    line("}");
+}
+
+// ATOMS / ATOMS.CAS on shared memory, 32-bit operands
+void Translator::emit_atoms(uint64_t w, bool cas) {
+    if (sph_.stage != kStageCompute) fail("ATOMS outside a compute shader");
+    int d = int(bits(w, 0, 8)), ra = int(bits(w, 8, 8)), rb = int(bits(w, 20, 8));
+    uint32_t op = cas ? 100 : bits(w, 52, 4), type = cas ? bits(w, 52, 1) * 2 : bits(w, 28, 2);
+    if (type >= 2) fail("64-bit shared-memory atomics");
+    bool sgn = type == 1;
+    if (sgn && (op == 1 || op == 2)) fail("signed ATOMS.MIN/MAX");
+    uint32_t off = uint32_t(bits(w, 30, 22)) << 2;
+    smem_words_ = 8192;
+    line(open(w) + " uint ai_ = min((" + R(ra) + " + " + ulit(off) + ") >> 2u, 8191u);");
+    std::string B = R(rb), old;
+    if (cas) old = "atomicCompSwap(smem[ai_], " + R(rb) + ", " + R(regn(rb, 1)) + ")";
+    else switch (op) {
+        case 0: old = "atomicAdd(smem[ai_], " + B + ")"; break;
+        case 1: old = "atomicMin(smem[ai_], " + B + ")"; break;
+        case 2: old = "atomicMax(smem[ai_], " + B + ")"; break;
+        case 5: old = "atomicAnd(smem[ai_], " + B + ")"; break;
+        case 6: old = "atomicOr(smem[ai_], " + B + ")"; break;
+        case 7: old = "atomicXor(smem[ai_], " + B + ")"; break;
+        case 8: old = "atomicExchange(smem[ai_], " + B + ")"; break;
+        default: fail("ATOMS operation %u (INC/DEC)", op);
+    }
+    if (d != RZ) { kill(d); line("  " + R(d) + " = " + old + ";"); } else line("  " + old + ";");
+    line("}");
 }
 
 // LOP3: result bit = lut[(a << 2) | (b << 1) | c]
@@ -739,32 +1034,6 @@ void Translator::emit_xmad(uint64_t w, char kind) {
     if (x) uses_cc_ = true;
     if (mrg) e = "((" + e + " & 0xffffu) | (" + Braw + " << 16))";
     set_u(w, d, e);
-}
-
-// LDL / STL: spill space, one `uint` array
-void Translator::emit_ldst_local(uint64_t w, bool store) {
-    int rd_ = int(bits(w, 0, 8)), ra = int(bits(w, 8, 8));
-    uint32_t type = bits(w, 48, 3);
-    if (type < 4 || type > 6) fail("%s of a sub-word type (%u)", store ? "STL" : "LDL", type);
-    int n = type == 4 ? 1 : type == 5 ? 2 : 4;
-    int32_t off = sbits(w, 20, 24);
-    std::string base = ra == RZ ? "" : "(" + R(ra) + " + " + ulit(uint32_t(off)) + ")";
-    if (ra == RZ) {
-        for (int i = 0; i < n; i++) {
-            uint32_t wi = uint32_t((off + 4 * i) >> 2);
-            lmem_words_ = std::max(lmem_words_, wi + 1);
-            if (store) line(guard(w) + fmt("lmem[%u] = ", wi) + R(regn(rd_, i)) + ";");
-            else if (rd_ + i != RZ) { kill(regn(rd_, i)); line(guard(w) + R(rd_ + i) + fmt(" = lmem[%u];", wi)); }
-        }
-        return;
-    }
-    lmem_words_ = std::max<uint32_t>(lmem_words_, 1024);
-    line(open(w) + " uint la_ = " + base + " >> 2u;");
-    for (int i = 0; i < n; i++) {
-        if (store) line("  lmem[min(la_ + " + std::to_string(i) + "u, " + std::to_string(lmem_words_ - 1) + "u)] = " + R(regn(rd_, i)) + ";");
-        else if (rd_ + i != RZ) { kill(regn(rd_, i)); line("  " + R(rd_ + i) + " = lmem[min(la_ + " + std::to_string(i) + "u, " + std::to_string(lmem_words_ - 1) + "u)];"); }
-    }
-    line("}");
 }
 
 // LDC: indexed constant-buffer read (uniform buffers only)
@@ -866,11 +1135,10 @@ void Translator::insn(const Insn& in) {
     } else if (name == "Mov") {
         if (kind == 'C') {
             uint32_t bank = bits(w, 34, 5), word = bits(w, 20, 14);
-            if (bank == 2 && word >= 8 && word < 0x100) {                      // texture handle table: byte 0x20 + 8 * binding
-                if (((word - 8) & 1) == 0 && d != RZ) {
-                    if (!pt) fail("predicated texture-handle load");
-                    set_u(w, d, ulit(0)); sym_.r[d].tex = int((word - 8) / 2); return;
-                }
+            Sym part;
+            if (d != RZ && c2_handle_part(bank, word, part)) {                 // texture handle table: byte 0x20 + 8 * binding, sampler table byte 0x420 + 8 * binding
+                if (!pt) fail("predicated texture-handle load");
+                set_u(w, d, ulit(0)); sym_.r[d] = part; return;
             }
             set_u(w, d, cbuf(bank, word));
         } else if (kind == 'R') {
@@ -893,8 +1161,7 @@ void Translator::insn(const Insn& in) {
         char e[160]; std::snprintf(e, sizeof e, fn[m], s.c_str());
         dest_f(sat(e, bit(w, 50)));
     } else if (name == "Rro") {
-        if (kind != 'R') fail("RRO form %s", op->form);
-        dest_f(absneg(Fl(int(bits(w, 20, 8))), bit(w, 49), bit(w, 45)));        // range reduction is a no-op: MUFU.SIN/COS take radians here
+        dest_f(absneg(srcb_f(w, kind), bit(w, 49), bit(w, 45)));        // range reduction is a no-op: MUFU.SIN/COS take radians here
     } else if (name == "Fmnmx") {
         std::string A = absneg(Fl(a), bit(w, 46), bit(w, 48)), B = absneg(srcb_f(w, kind), bit(w, 49), bit(w, 45));
         dest_f("(" + P(int(bits(w, 39, 3)), bit(w, 42)) + " ? min(" + A + ", " + B + ") : max(" + A + ", " + B + "))");
@@ -941,13 +1208,15 @@ void Translator::insn(const Insn& in) {
         if (x) fail("LOP with the X flag");
         std::string A = R(a), B;
         if (ia) A = a == RZ ? "0xffffffffu" : "(~" + A + ")";
-        // texture handle: Rd = Ra | c[2][sampler table word]
-        if (!i32 && kind == 'C' && lop == 1 && bits(w, 34, 5) == 2 && a != RZ && sym_.r[a].tex >= 0 && sym_.r[a].samp < 0 && bits(w, 20, 14) >= 0x108 && !ia && !ib) {
-            uint32_t word = bits(w, 20, 14);
-            if (((word - 0x108) & 1) == 0 && word < 0x200) {
-                Sym s = sym_.r[a]; s.samp = int((word - 0x108) / 2);
+        // texture handle: Rd = Ra | c[2][table word] (or Ra | Rb when both hold parts of a handle)
+        if (!i32 && lop == 1 && !ia && !ib && a != RZ) {
+            Sym part, o;
+            bool have = false;
+            if (kind == 'C') have = c2_handle_part(bits(w, 34, 5), bits(w, 20, 14), part);
+            else if (kind == 'R' && bits(w, 20, 8) != RZ) { part = sym_.r[bits(w, 20, 8)]; have = true; }
+            if (have && sym_combine(sym_.r[a], part, o)) {
                 if (!pt) fail("predicated texture-handle combine");
-                set_u(w, d, ulit(0)); sym_.r[d] = s; return;
+                set_u(w, d, ulit(0)); sym_.r[d] = o; return;
             }
         }
         B = i32 ? ulit(bits(w, 20, 32)) : srcb_u(w, kind);
@@ -967,6 +1236,10 @@ void Translator::insn(const Insn& in) {
         emit_lop3(w, kind);
     } else if (name == "Iadd" || name == "Iadd32i") {
         bool i32 = name == "Iadd32i";
+        if (!i32 && kind == 'R' && a != RZ && bits(w, 20, 8) != RZ && !bit(w, 49) && !bit(w, 48) && !bit(w, 47) && !bit(w, 43) && !bit(w, 50)) {
+            Sym o;
+            if (sym_combine(sym_.r[a], sym_.r[bits(w, 20, 8)], o)) { if (!pt) fail("predicated texture-handle combine"); set_u(w, d, ulit(0)); sym_.r[d] = o; return; }
+        }
         std::string A = R(a), B = i32 ? ulit(bits(w, 20, 32)) : srcb_u(w, kind);
         bool na = i32 ? bit(w, 56) : bit(w, 49), nb = i32 ? false : bit(w, 48);
         bool x = i32 ? bit(w, 53) : bit(w, 43), cc = i32 ? bit(w, 52) : bit(w, 47), sat_ = i32 ? bit(w, 54) : bit(w, 50);
@@ -1108,7 +1381,8 @@ void Translator::insn(const Insn& in) {
         need("prmt_");
         if (mode == 0) set_u(w, d, "prmt_(" + R(a) + ", " + B + ", " + C + ")");
         else if (mode == 3) set_u(w, d, "(((" + R(a) + " >> ((" + B + " & 3u) * 8u)) & 0xffu) * 0x01010101u)");   // RC8
-        else fail("PRMT mode %u", mode);
+        else if (mode == 1 || mode == 2 || mode == 4 || mode == 5) { need("prmt_m"); set_u(w, d, "prmt_m(" + R(a) + ", " + C + ", " + B + ", " + std::to_string(mode) + "u)"); }   // F4E B4E ECL ECR
+        else fail("PRMT mode %u (RC16)", mode);
     } else if (name == "Lea") {
         bool x = bit(w, 46);
         uint32_t sh = bits(w, 39, 5); int pout = int(bits(w, 48, 3));
@@ -1154,36 +1428,70 @@ void Translator::insn(const Insn& in) {
         set_u(w, d, "(" + cmp + " ? " + R(a) + " : " + B + ")");
     } else if (name == "F2f" || name == "F2i" || name == "I2f" || name == "I2i") {
         emit_cvt(w, name, kind);
-    } else if (name == "Hadd2" || name == "Hmul2" || name == "Hfma2") {
+    } else if (name == "Hadd2" || name == "Hmul2" || name == "Hfma2" || name == "Hadd232i" || name == "Hmul232i") {
         emit_half(w, name, kind);
+    } else if (name == "Hset2" || name == "Hsetp2") {
+        emit_hset(w, name, kind);
     } else if (name == "S2r") {
         uint32_t sr = bits(w, 20, 8);
         bool cs = sph_.stage == kStageCompute;
-        auto cvx = [&](const char* v) { if (!cs) fail("S2R of compute special register %u outside a compute shader", sr); set_u(w, d, v); };
+        auto cvx = [&](const char* v) { if (!cs) fail("S2R of compute special register %s (SR %u) outside a compute shader", sr_name(sr), sr); set_u(w, d, v); };
+        auto mask = [&](const char* v) { ext("GL_KHR_shader_subgroup_ballot"); set_u(w, d, v); };
         switch (sr) {
-        case 18: set_f(w, d, "1.0"); break;                                              // SR_Y_DIRECTION
-        case 0:                                                                          // SR_LANEID: quad lane in fragment shaders (the emulated SHFL/FSWZADD domain), invocation index in compute
+        case 0x00:                                                                       // SR_LANEID: quad lane in fragment shaders (the emulated SHFL/FSWZADD domain), subgroup lane elsewhere
             if (sph_.stage == kStageFragment) { need("quad"); set_u(w, d, "quad_lane()"); }
-            else if (cs) set_u(w, d, "(gl_LocalInvocationIndex & 31u)");
-            else fail("S2R SR_LANEID in a vertex shader");
+            else { ext("GL_KHR_shader_subgroup_basic"); set_u(w, d, "gl_SubgroupInvocationID"); }
             break;
+        case 0x12: set_f(w, d, "1.0"); break;                                            // SR_Y_DIRECTION
+        case 0x13: if (sph_.stage != kStageFragment) fail("S2R SR_THREAD_KILL outside a fragment shader"); set_u(w, d, "(gl_HelperInvocation ? 1u : 0u)"); break;
+        case 0x1e: case 0x1f: set_f(w, d, "1.0"); break;                                 // SR_WSCALEFACTOR_XY / _Z: viewport W scaling is never enabled, the factors are 1.0
+        case 0x20: cvx("(gl_LocalInvocationID.x | (gl_LocalInvocationID.y << 16) | (gl_LocalInvocationID.z << 26))"); break;
         case 0x21: cvx("gl_LocalInvocationID.x"); break; case 0x22: cvx("gl_LocalInvocationID.y"); break; case 0x23: cvx("gl_LocalInvocationID.z"); break;
         case 0x25: cvx("gl_WorkGroupID.x"); break; case 0x26: cvx("gl_WorkGroupID.y"); break; case 0x27: cvx("gl_WorkGroupID.z"); break;
-        case 0x13: if (sph_.stage != kStageFragment) fail("S2R SR_THREAD_KILL outside a fragment shader"); set_u(w, d, "(gl_HelperInvocation ? 1u : 0u)"); break;
-        default: fail("S2R of special register %u", sr);
+        case 0x38: mask("gl_SubgroupEqMask.x"); break; case 0x39: mask("gl_SubgroupLtMask.x"); break; case 0x3a: mask("gl_SubgroupLeMask.x"); break;
+        case 0x3b: mask("gl_SubgroupGtMask.x"); break; case 0x3c: mask("gl_SubgroupGeMask.x"); break;
+        default: fail("S2R of special register %s (SR %u, 0x%x)", sr_name(sr), sr, sr);
         }
     } else if (name == "Shfl") {
-        uint32_t mode = bits(w, 30, 2);
-        if (mode != 3 || !bit(w, 28)) fail("SHFL other than butterfly with an immediate lane mask");
+        uint32_t mode = bits(w, 30, 2), type = bits(w, 28, 2);
+        int pd = int(bits(w, 48, 3));
         uint32_t m = bits(w, 20, 5);
-        need("quad");
-        if (m != 1 && m != 2) fail("SHFL.BFLY lane mask %u (only quad neighbours 1 and 2 are implemented)", m);
-        if (sph_.stage != kStageFragment) fail("SHFL outside a fragment shader");
-        std::string v = Fl(a);
-        std::string e = m == 1 ? "(" + v + " + dFdxFine(" + v + ") * (((quad_lane() & 1u) == 0u) ? 1.0 : -1.0))"
-                               : "(" + v + " + dFdyFine(" + v + ") * (((quad_lane() & 2u) == 0u) ? 1.0 : -1.0))";
-        set_f(w, d, e);
-        int pd = int(bits(w, 48, 3)); if (pd != 7) set_p(w, pd, "true");
+        if (mode == 3 && (type & 1) && (m == 1 || m == 2) && sph_.stage == kStageFragment) {
+            // butterfly with a quad neighbour in a fragment shader: derivatives
+            need("quad");
+            std::string v = Fl(a);
+            std::string e = m == 1 ? "(" + v + " + dFdxFine(" + v + ") * (((quad_lane() & 1u) == 0u) ? 1.0 : -1.0))"
+                                   : "(" + v + " + dFdyFine(" + v + ") * (((quad_lane() & 2u) == 0u) ? 1.0 : -1.0))";
+            set_f(w, d, e);
+            if (pd != 7) set_p(w, pd, "true");
+        } else {
+            // general shuffle on the 32-lane subgroup: c = clamp (bits 0-4) | segment mask (bits 8-12), see the PTX shfl definition
+            ext("GL_KHR_shader_subgroup_basic"); ext("GL_KHR_shader_subgroup_shuffle");
+            std::string B = (type & 1) ? ulit(m) : R(int(bits(w, 20, 8)));
+            std::string Cc = (type & 2) ? ulit(bits(w, 34, 13)) : R(int(bits(w, 39, 8)));
+            line(open(w) + " uint lane_ = gl_SubgroupInvocationID, sg_ = (" + Cc + " >> 8) & 31u, cl_ = " + Cc + " & 31u;");
+            line("  uint max_ = (lane_ & sg_) | (cl_ & ~sg_), min_ = lane_ & sg_; uint j_; bool ok_;");
+            switch (mode) {
+            case 0: line("  j_ = min_ | (" + B + " & ~sg_); ok_ = j_ <= max_;"); break;
+            case 1: line("  j_ = lane_ - " + B + "; ok_ = int(j_) >= int(min_);"); break;
+            case 2: line("  j_ = lane_ + " + B + "; ok_ = j_ <= max_;"); break;
+            default: line("  j_ = lane_ ^ " + B + "; ok_ = j_ <= max_;"); break;
+            }
+            if (d != RZ) { kill(d); line("  " + R(d) + " = ok_ ? subgroupShuffle(" + R(a) + ", j_ & 31u) : " + R(a) + ";"); }
+            if (pd != 7) { preds_.insert(pd); line("  P" + std::to_string(pd) + " = ok_;"); }
+            line("}");
+        }
+    } else if (name == "Vote") {
+        // VOTE.{ALL,ANY,EQ} Rd, Pd, Pa: Rd = ballot of Pa over the active lanes, Pd = the vote
+        ext("GL_KHR_shader_subgroup_vote"); ext("GL_KHR_shader_subgroup_ballot");
+        uint32_t mode = bits(w, 48, 2); int pd = int(bits(w, 45, 3));
+        if (mode > 2) fail("VOTE mode %u", mode);
+        line(open(w) + " bool v_ = " + P(int(bits(w, 39, 3)), bit(w, 42)) + ";");
+        if (d != RZ) { kill(d); line("  " + R(d) + " = subgroupBallot(v_).x;"); }
+        if (pd != 7) { preds_.insert(pd); line(std::string("  P") + std::to_string(pd) + " = " + (mode == 0 ? "subgroupAll(v_)" : mode == 1 ? "subgroupAny(v_)" : "subgroupAllEqual(v_)") + ";"); }
+        line("}");
+    } else if (name == "Votevtg") {
+        // VOTE.VTG: vertex/geometry-stage culling hint paired with EXIT.FCSM_*; no effect on the outputs
     } else if (name == "Fswzadd") {
         need("quad");
         if (sph_.stage != kStageFragment) fail("FSWZADD outside a fragment shader");
@@ -1224,19 +1532,20 @@ void Translator::insn(const Insn& in) {
         emit_tex(w, name, name.back() == 'B');
     } else if (name == "Txq" || name == "TxqB") {
         emit_txq(w, name == "TxqB");
-    } else if (name == "Sust" || name == "SustB") {
+    } else if (name == "Sust" || name == "SustB" || name == "Suld" || name == "SuldB") {
         emit_su(w, name);
     } else if (name == "Ldl") {
-        emit_ldst_local(w, false);
+        emit_mem(w, false, false);
     } else if (name == "Stl") {
-        emit_ldst_local(w, true);
+        emit_mem(w, true, false);
     } else if (name == "Ldc") {
         emit_ldc(w);
     } else if (name == "Kil") {
         if (bits(w, 0, 5) != 0xF) fail("KIL with a condition code");
         line(guard(w) + "discard;");
     } else if (name == "Exit") {
-        if (bits(w, 0, 5) != 0xF) fail("EXIT with a condition code");
+        if (is_exit_nop(w)) return;
+        if (bits(w, 0, 5) != 0xF) fail("EXIT with condition code 0x%x", bits(w, 0, 5));
         line(guard(w) + "{"); indent_++; emit_exit_outputs(); line("return;"); indent_--; line("}");
     } else if (name == "Bra") {
         if (bits(w, 0, 5) != 0xF) fail("BRA with a condition code");
@@ -1262,11 +1571,51 @@ void Translator::insn(const Insn& in) {
         auto pr = [&](int lo, int invbit) { return P(int(bits(w, lo, 3)), bit(w, invbit)); };
         std::string c = bopx(bits(w, 45, 2), bopx(bits(w, 24, 2), pr(12, 15), pr(29, 32)), pr(39, 42));
         set_result(c, bit(w, 44));
+    } else if (name == "Dadd" || name == "Dmul" || name == "Dfma" || name == "Dmnmx" || name == "Dset" || name == "Dsetp") {
+        emit_double(w, name, kind);
+    } else if (name == "Lds") {
+        emit_mem(w, false, true);
+    } else if (name == "Sts") {
+        emit_mem(w, true, true);
+    } else if (name == "Atoms" || name == "AtomsCas") {
+        emit_atoms(w, name == "AtomsCas");
+    } else if (name == "Bar") {
+        if (sph_.stage != kStageCompute) fail("BAR outside a compute shader");
+        uint32_t sub = bits(w, 32, 8);
+        if (sub != 0x80) fail("BAR with sub-operation 0x%x (only BAR.SYNC is implemented)", sub);
+        line("memoryBarrierShared();"); line("barrier();");
+    } else if (name == "P2r" || name == "R2p") {
+        if (bit(w, 40)) fail("%s of the condition-code register", name == "P2r" ? "P2R" : "R2P");
+        uint32_t byte = bits(w, 41, 2);
+        std::string B = srcb_u(w, kind), A = R(a);
+        if (name == "P2r") {
+            std::string pk;
+            for (int i = 0; i < 7; i++) pk += std::string(i ? " | " : "") + "(" + P(i) + " ? " + std::to_string(1u << i) + "u : 0u)";
+            set_u(w, d, "((" + A + " & ~" + B + ") | (((" + pk + ") << " + std::to_string(8 * byte) + "u) & " + B + "))");
+        } else {
+            for (int i = 0; i < 7; i++) {
+                line(guard(w) + "if (((" + B + " >> " + std::to_string(i) + "u) & 1u) != 0u) " + P(i) + " = ((" + A + " >> " + std::to_string(8 * byte + uint32_t(i)) + "u) & 1u) != 0u;");
+            }
+        }
+    } else if (name == "Cctl" || name == "Cctll" || name == "Cctlt" || name == "Bpt") {
+        // cache control / breakpoint: no effect
     } else if (name == "Membar") {
         line("memoryBarrier();");
     } else if (name == "Depbar" || name == "Nop") {
     } else {
-        fail("opcode %s (%s) is not implemented", op->name, op->form);
+        std::string n = std::string(name);
+        const char* why = "";
+        if (n == "Ld" || n == "St" || n == "Ldg" || n == "Stg" || n == "Stp" || n == "Atom" || n == "AtomCas" || n == "Red")
+            why = ": generic/global memory is addressed with 64-bit GPU addresses that cannot be mapped to a GL buffer (storage buffers are not supported)";
+        else if (n == "Texs" || n == "TexsF16" || n == "Tlds" || n == "TldsF16" || n == "Tld4s" || n == "Tld4sF16")
+            why = ": short-form texture instruction; the layout of its operand registers is not documented in any source available to the translator (GLSLC does not emit it in the corpus)";
+        else if (n == "Txd" || n == "TxdB" || n == "Tmml" || n == "TmmlB" || n == "Txa")
+            why = ": texture gradients / LOD queries; the operand register layout has not been verified";
+        else if (n[0] == 'V' && n != "Vote" && n != "Votevtg") why = ": video instruction";
+        else if (n == "Suatom" || n == "SuatomB" || n == "SuatomB2" || n == "SuatomCas" || n == "SuatomCasB" || n == "Sured" || n == "SuredB" || n == "SuldD" || n == "SuldDB" || n == "SustD" || n == "SustDB")
+            why = ": raw or atomic surface access";
+        else if (n == "Cset" || n == "Csetp" || n == "Cs2r" || n == "Fchk" || n == "Idp" || n == "Imadsp") why = ": not modelled (condition-code register / rarely used)";
+        fail("opcode %s (%s) is not implemented%s", op->name, op->form, why);
     }
 }
 
@@ -1306,7 +1655,7 @@ void Translator::discover() {
             uint32_t nxt = next_pc(pc);
             bool stop = false;
             if (dead) { pc = nxt; continue; }
-            if (name == "Exit") { if (uncond) stop = true; else leaders.insert(nxt); }
+            if (name == "Exit") { if (is_exit_nop(w)) { pc = nxt; continue; } if (uncond) stop = true; else leaders.insert(nxt); }
             else if (name == "Bra") {
                 uint32_t t = branch_target(in);
                 if (bit(w, 5)) fail("BRA through a constant buffer at 0x%x", pc);
@@ -1337,7 +1686,7 @@ void Translator::discover() {
             b.ins.push_back(it->second);
             std::string_view name = it->second.op->name; uint64_t w = it->second.w;
             bool uncond = is_uncond(w);
-            if (uncond && (name == "Exit" || name == "Bra" || name == "Sync" || name == "Brk" || name == "Cont")) break;
+            if (uncond && ((name == "Exit" && !is_exit_nop(w)) || name == "Bra" || name == "Sync" || name == "Brk" || name == "Cont")) break;
             uint32_t n = next_pc(pc);
             if (leaders.count(n)) break;
             pc = n;
@@ -1388,7 +1737,7 @@ void Translator::resolve_stacks() {
                 if (t != i.pc) { jump_targets_.insert(t); sc.push_back(t); work.push_back({t, st, false}); }
                 if (uncond) { open_end = false; break; }
             }
-            else if (name == "Exit") { if (uncond) { open_end = false; break; } }
+            else if (name == "Exit") { if (uncond && !is_exit_nop(w)) { open_end = false; break; } }
         }
         if (open_end) {
             uint32_t n = next_pc(b.ins.back().pc);
@@ -1409,7 +1758,7 @@ void Translator::analyse_values() {
         if (++iterations > 200000) fail("value analysis does not converge");
         uint32_t pc = work.back(); work.pop_back();
         sym_ = entry_[pc];
-        for (const Insn& i : blocks_.at(pc).ins) insn(i);
+        for (const Insn& i : blocks_.at(pc).ins) run_insn(i);
         for (uint32_t s : succ_[pc]) {
             auto f = entry_.find(s);
             if (f == entry_.end()) { entry_[s] = sym_; work.push_back(s); continue; }
@@ -1432,7 +1781,7 @@ void Translator::emit_program() {
     for (auto& [pc, b] : blocks_) {
         if (sm) { line(fmt("case 0x%xu:", pc)); indent_++; }
         sym_ = entry_[pc];
-        for (const Insn& i : b.ins) insn(i);
+        for (const Insn& i : b.ins) run_insn(i);
         if (sm) indent_--;
     }
     if (sm) {
@@ -1444,6 +1793,7 @@ void Translator::emit_program() {
 
 std::string Translator::assemble() {
     std::string s = "#version 450\n";
+    for (const std::string& e : exts_) s += "#extension " + e + " : require\n";
     if (uses_layer_) s += "#extension GL_ARB_shader_viewport_layer_array : require\n";
     bool fs = sph_.stage == kStageFragment, cs = sph_.stage == kStageCompute;
     int stage_unit = cs ? 0 : fs ? 16 : 0;                        // compute has no runtime counterpart yet: units from 0
@@ -1481,7 +1831,8 @@ std::string Translator::assemble() {
     for (size_t k = 0; k < imgs_.size(); k++) {
         if (!imgs_[k].used) continue;
         // image bindings start at c[2] texture slot 32 (inferred from the one compute shader of the corpus)
-        s += fmt("layout(binding = %d) uniform writeonly %s img%zu;\n", std::max(imgs_[k].idx - 32, 0), img_types_.at(int(k)), k);
+        const char* q = imgs_[k].use == 1 ? "readonly " : imgs_[k].use == 2 ? "writeonly " : "";
+        s += fmt("layout(binding = %d) uniform %s%s img%zu;\n", std::max(imgs_[k].idx - 32, 0), q, img_types_.at(int(k)), k);
     }
     if (alpha_test_) {
         out_.alpha_test = true;
@@ -1493,6 +1844,7 @@ std::string Translator::assemble() {
     for (int p : preds_) s += fmt("bool P%d;\n", p);
     if (uses_cc_) s += "uint CC_C;\n";
     if (lmem_words_) s += fmt("uint lmem[%u];\n", lmem_words_);
+    if (smem_words_) s += fmt("shared uint smem[%u];\n", std::max<uint32_t>(smem_words_, 1));
     for (auto& h : helpers_) s += h.second;
     s += "void main() {\n";
     if (!fs && !cs) s += "  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n";

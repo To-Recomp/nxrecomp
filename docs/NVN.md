@@ -87,20 +87,31 @@ engineered from the shipped shaders, see `runtime/nvn/shader/translate.cpp`):
   locations, uniform blocks at binding `stage*16 + index`, samplers `tex<k>` (the GLSL type follows how the shader samples the handle) at unit `stage*16 + k`. Compute shaders
   (no SPH: `ctl[0x708] == 0`, code from the start of the blob, local size `ctl[0x748..0x750]`, both inferred from one shader) are translated for inspection only (the run-time has no
   dispatch); their image bindings are `c[2]` slot minus 32 (inferred).
-  Implemented: ALD/AST (generic attributes, position, point size, layer, viewport), IPA, float ALU (FMUL/FADD/FFMA all forms, FMNMX, FSET, FSETP, FCMP, MUFU, RRO), integer ALU
+  Implemented: ALD/AST (generic attributes, position, point size, layer, viewport), IPA, float ALU (FMUL/FADD/FFMA all forms, FMNMX, FSET, FSETP, FCMP, MUFU, RRO), double precision
+  (DADD/DMUL/DFMA/DMNMX/DSET/DSETP and the f64 forms of F2F/F2I/I2F; register pairs as `double`), integer ALU
   (IADD/IADD32I with `.X/.CC` carry, IADD3 without carry chaining, ISCADD(32I), IMAD/IMUL(32I) including the high word, XMAD (all modes: `.PSL .MRG .CLO/.CHI/.CSFU/.CBCC`, `.H1`),
-  SHL/SHR, SHF (32/64-bit funnel), LOP/LOP32I/LOP3, BFE, BFI, POPC, FLO, PRMT (default, RC8), LEA/LEA.HI, IMNMX, ISETP/ISET/ICMP), MOV/MOV32I/SEL/PSETP/PSET, conversions F2F (f32/f16,
-  rounding) F2I I2F I2I (8/16/32 bit, saturation, byte/half select), packed fp16 HADD2/HMUL2/HFMA2 (register and constant forms), LDC (static, and indexed on uniform buffers),
-  LDL/STL, S2R (Y direction, thread kill, compute ids), SHFL.BFLY (quad neighbours) and FSWZADD, KIL, EXIT, BRA, SSY/SYNC, PBK/BRK, PCNT/CONT, MEMBAR, DEPBAR/NOP, texture fetches:
+  SHL/SHR, SHF (32/64-bit funnel), LOP/LOP32I/LOP3, BFE, BFI, POPC, FLO, PRMT (default, F4E, B4E, RC8, ECL, ECR), LEA/LEA.HI, IMNMX, ISETP/ISET/ICMP), MOV/MOV32I/SEL/PSETP/PSET/P2R/R2P
+  (predicate registers only), conversions F2F (f32/f16/f64, rounding) F2I I2F I2I (8/16/32 bit, saturation, byte/half select), packed fp16 HADD2/HMUL2/HFMA2 and HSET2/HSETP2 in every
+  form (register, constant, 9-bit immediates = the top nine bits of a binary16, 32-bit immediates), LDC (static, and indexed on uniform buffers), LDL/STL and LDS/STS (8..128-bit;
+  shared memory is compute only), ATOMS (32-bit add/min/max/and/or/xor/exch/cas, unsigned), BAR.SYNC, MEMBAR, S2R, VOTE.ALL/ANY/EQ with the ballot, general SHFL, SHFL.BFLY on quad
+  neighbours (derivatives) and FSWZADD, KIL, EXIT, BRA, SSY/SYNC, PBK/BRK, PCNT/CONT, DEPBAR/NOP/CCTL/BPT, texture fetches:
   TEX (1D/2D/3D/cube, array, implicit LOD / bias / level / zero, constant offsets, depth compare), TLD (including multisample and LOD), TLD4 (component, constant offset,
-  depth reference), TXQ dimensions (including images), each with a bindless register handle or an immediate `c[2]` word, and SUST.P for compute. The register layout of the texture
+  depth reference), TXQ dimensions (including images), each with a bindless register handle or an immediate `c[2]` word, SUST.P / SULD.P (formatted image access; loads use
+  `GL_EXT_shader_image_load_formatted`). The register layout of the texture
   instructions follows the hardware: `Ra` = [array layer,] coordinates; `Rb` = [bindless handle,] [sample index,] [lod / bias,] [packed 4-bit offsets,] [depth reference];
   TXQ.B takes the handle from `Ra` and the mip level from `Ra+1`. Fixed-function alpha test on target 0 and the fragment depth output as before.
-  Not implemented (abort naming the opcode form and the shader hash): BRX/JMX (jump tables), CAL/RET/PRET (subroutines), the short texture forms TEXS/TLDS/TLD4S (not emitted by GLSLC in
-  the corpus), TLD4 PTP offsets, TXQ queries other than dimensions, SULD and SUST.D, double precision, atomics, global/generic loads and stores, shared memory and barriers, vote and
-  non-quad shuffles, `IADD3` with carry chaining, `ISETP.X`, `P2R/R2P/CSET`, `VADD/VMAD`-family video instructions, fp16 immediate forms, clip distances, geometry/tessellation stages,
-  vertex attributes with integer formats. Texture samplers are always float samplers (integer textures would need `isampler*`), images are `writeonly` float images.
-  CC flags other than the carry are not modelled. Everything marked *inferred* above comes from reading one or a handful of shaders; the instruction semantics come from the public
+  Special registers: `SR_LANEID` (quad lane in fragment shaders, subgroup invocation elsewhere), `SR_Y_DIRECTION` (1.0), `SR_THREAD_KILL`, `SR_WSCALEFACTOR_XY/Z` (1.0: viewport W
+  scaling is never enabled), `SR_TID`, `SR_TID.XYZ`, `SR_CTAID.XYZ` (compute), the lane masks `SR_EQMASK..GEMASK`. A texture handle may also be assembled with the sampler word first
+  (`MOV R, c[2][sampler]; LOP.OR/IADD R, R, c[2][texture]`) or from two registers. `EXIT.<cc 0x18..0x1d>` (the CSM / FCSM conditions) and `VOTE.VTG`, which the compiler wraps around
+  the position write of some vertex shaders, are treated as "condition never true" / no-op. Vote, ballot, lane masks and non-quad shuffles use the `GL_KHR_shader_subgroup_*`
+  extensions (a shader that uses them needs a driver with the extension; the subgroup is assumed to be the 32-lane warp).
+  Not implemented (abort naming the opcode form, the instruction word and address, and the shader hash): BRX/JMX (jump tables), CAL/RET/PRET (subroutines), the short texture forms
+  TEXS/TLDS/TLD4S, TXD (gradients), TMML, TXA (the operand register layouts are not documented in envytools, nouveau or NAK and cannot be verified), TLD4 PTP offsets, TXQ queries other than
+  dimensions, SULD/SUST raw (`.D`) forms and surface atomics, global/generic memory (LD/ST/LDG/STG/ATOM/RED: 64-bit GPU addresses cannot be mapped to a GL buffer, storage buffers are
+  unsupported), 64-bit ATOMS and ATOMS.INC/DEC, BAR other than SYNC, `IADD3` with carry chaining, `ISETP.X`, `IMAD.X/.SAT`, `LOP/SHL/SHR/SHF.X`, CSET/CSETP/P2R.CC/R2P.CC/CS2R (condition-code
+  register and clocks), the video instructions (VADD, VMAD, VSET...), IDP/IMADSP/FCHK, MUFU.RCP64H/RSQ64H, the Maxwell geometry/tessellation instructions (OUT, PIXLD, AL2P, ISBERD),
+  clip distances, geometry and tessellation stages, vertex attributes with integer formats. Texture samplers are always float samplers (integer textures would need `isampler*`),
+  images are float images. CC flags other than the carry are not modelled. Everything marked *inferred* above comes from reading one or a handful of shaders; the instruction semantics come from the public
   Maxwell tables (envytools, nouveau's gm107 encoder, Ryujinx) and are exercised by `nvn_shader_test` against hand-computed results, not against hardware.
 * Corpus tooling: `NXRT_NVN_SHADER_DUMP=<dir>` makes the run-time write every shader it translates as `<hash>.data` (the GPU code blob) and `<hash>.ctl` (control section) and
   turns translation failures into warnings. `nx-shader` (CMake target in `runtime/nvn`, source `tools/nx_shader.cpp`) runs the translator on such files or directories:
