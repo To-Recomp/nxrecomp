@@ -262,12 +262,21 @@ void test_control_flow() {
         Tr r = tr(a.done());
         CHECK_GLSL(r, "frag", "nested SSY");
     }
+    // BRK out of an SSY region: the SSY token above the PBK token is abandoned
+    {
+        Asm a = prelude_fs();
+        a.op(movc(5, 3, 0)).op(isetp_r(0, 5, RZ_, NE, false)).op(isetp_i(1, 5, 7, GE, false)).br(pbk_(), "end")
+         .label("loop").br(ssy_(), "join").br(bra_(pr(0)), "other").op(iadd32i(6, 6, 1)).op(brk_(pr(1))).op(sync_())
+         .label("other").op(iadd32i(7, 7, 1)).op(sync_()).label("join").br(bra_(), "loop").label("end").op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "BRK out of SSY");
+    }
     // unsupported control flow is reported by name
     {
         Asm a = prelude_fs(); a.op(0xE250000000000000ull | PT | 0xF).op(exit_());                      // BRX
         Tr r = tr(a.done()); CHECK(!r.ok); CHECK(has(r.err, "Brx"));
         Asm b = prelude_fs(); b.op(sync_()).op(exit_());
-        Tr rb = tr(b.done()); CHECK(!rb.ok); CHECK(has(rb.err, "empty SSY stack"));
+        Tr rb = tr(b.done()); CHECK(!rb.ok); CHECK(has(rb.err, "without a matching SSY token"));
         Asm c = prelude_fs(); c.op(0xE260000000070000ull | 0xF).op(exit_());                          // CAL
         Tr rc = tr(c.done()); CHECK(!rc.ok); CHECK(has(rc.err, "Cal"));
     }
@@ -420,6 +429,7 @@ void test_memory_and_compute() {
     // special registers outside compute are rejected
     {
         Tr r = tr({s2r(4, 0x21), exit_()}); CHECK(!r.ok); CHECK(has(r.err, "compute special register"));
+        Tr q = tr({s2r(4, 0), exit_()}); CHECK_GLSL(q, "frag", "lane id"); CHECK(has(q.glsl, "R4 = quad_lane();"));
     }
 }
 
