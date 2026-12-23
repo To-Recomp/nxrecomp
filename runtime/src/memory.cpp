@@ -78,7 +78,7 @@ Result GuestMemory::map_alias(uint64_t dst, uint64_t src, uint64_t size) {
     {
         auto it = map_.upper_bound(src); --it;
         for (; it != map_.end() && it->first < src + size; ++it)
-            if (!type_in(it->second.type, {MT_CodeMutable, MT_Heap}) || it->second.perm != MP_RW) return rc::InvalidCurrentMemory;
+            if (!type_in(it->second.type, {MT_CodeMutable, MT_Heap, MT_Normal}) || it->second.perm != MP_RW) return rc::InvalidCurrentMemory;
     }
     if (!range_all_(dst, size, 0, true)) return rc::InvalidCurrentMemory;
     if (!res_.commit(dst, size, kProtR | kProtW)) return rc::OutOfMemory;
@@ -117,7 +117,7 @@ Result GuestMemory::set_permission(uint64_t addr, uint64_t size, uint32_t perm) 
     {
         auto it = map_.upper_bound(addr); --it;
         for (; it != map_.end() && it->first < addr + size; ++it)
-            if (!type_in(it->second.type, {MT_CodeMutable, MT_Heap, MT_ModCodeMutable})) return rc::InvalidCurrentMemory;
+            if (!type_in(it->second.type, {MT_CodeMutable, MT_Heap, MT_Normal, MT_ModCodeMutable})) return rc::InvalidCurrentMemory;
     }
     res_.commit(addr, size, host_prot_(perm));
     split_(addr); split_(addr + size);
@@ -126,15 +126,18 @@ Result GuestMemory::set_permission(uint64_t addr, uint64_t size, uint32_t perm) 
     return rc::Success;
 }
 
+// MemoryAttribute bit 0x10 (PermissionLocked, firmware 19+): recorded, never enforced.
+constexpr uint32_t kPermissionLocked = 0x10;
+
 Result GuestMemory::set_attribute(uint64_t addr, uint64_t size, uint32_t mask, uint32_t value) {
     if (!aligned(addr, size)) return rc::InvalidAddress;
-    if ((mask | value) != mask || (mask & ~uint32_t(MA_Uncached)) != 0) return rc::InvalidCombination;
+    if ((mask | value) != mask || (mask & ~uint32_t(MA_Uncached | kPermissionLocked)) != 0) return rc::InvalidCombination;
     std::lock_guard<std::mutex> lk(mtx_);
     if (addr + size > kAsSize) return rc::InvalidMemoryRegion;
     {
         auto it = map_.upper_bound(addr); --it;
         for (; it != map_.end() && it->first < addr + size; ++it)
-            if (!type_in(it->second.type, {MT_CodeMutable, MT_Heap})) return rc::InvalidCurrentMemory;
+            if ((mask & MA_Uncached) && !type_in(it->second.type, {MT_CodeMutable, MT_Heap})) return rc::InvalidCurrentMemory;
     }
     split_(addr); split_(addr + size);
     for (auto it = map_.find(addr); it->first < addr + size; ++it) it->second.attr = (it->second.attr & ~mask) | value;

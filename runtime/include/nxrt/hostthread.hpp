@@ -18,6 +18,10 @@ public:
     bool started() const { return started_; }
     void join();
     void detach();
+    // Stop the thread wherever it is (Windows) / interrupt it with SIGUSR2 so that its handler can park it (POSIX).
+    void suspend();   // Windows only
+    void resume();    // Windows only
+    void interrupt(); // POSIX only
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

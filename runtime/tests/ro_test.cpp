@@ -1,5 +1,5 @@
-// ldr:ro driven through real CMIF messages with a hand-built NRO: mapping, RELA/JMPREL/RELR relocations, symbol resolution against the exports of
-// the program, refusal of an NRO the program was not generated for. Every expected value is computed by hand.
+// ldr:ro driven through real CMIF messages with a hand-built NRO: mapping with the module memory types and permissions (relocation is left to the
+// client library), the match by build id, refusal of a second load. Every expected value is computed by hand.
 #include "fixture.hpp"
 #include "nxrt/rt.hpp"
 #include "nxrt/service_list.hpp"
@@ -95,17 +95,14 @@ void test_load_nro() {
     CHECK_EQ(r.r, 0u);
     CHECK_EQ(Rpc::get<uint64_t>(r, 0), kBase);
     auto w = [&](uint64_t off) { uint64_t v; std::memcpy(&v, f.p->mem.host(kBase + off), 8); return v; };
-    CHECK_EQ(w(0x2000), kBase + 0x100 + 8);        // ABS64 against the plugin's own symbol
-    CHECK_EQ(w(0x2008), 0x0800abcdull);            // GLOB_DAT against an export of the program
-    CHECK_EQ(w(0x2010), 0u);                       // an import nobody exports stays 0
-    CHECK_EQ(w(0x2018), 0x0800abcdull);            // JUMP_SLOT
-    CHECK_EQ(w(0x2020), kBase + 0x110);            // RELR address entry (the word held the addend)
-    CHECK_EQ(w(0x2028), kBase + 0x100);            // RELR bitmap entries
-    CHECK_EQ(w(0x2030), kBase + 0x200);
+    // the service leaves relocation to the client library: the image arrives in memory untouched
+    CHECK(std::memcmp(f.p->mem.host(kBase + 0x2000), nro.data() + 0x2000, 0x30) == 0);
     uint32_t code; std::memcpy(&code, f.p->mem.host(kBase + 0x100), 4);
     CHECK_EQ(code, 0xd65f03c0u);                   // the text was copied
     // permissions: text RX, rodata R, data RW, bss RW and zero
     MemInfo t = f.p->mem.query(kBase), ro_ = f.p->mem.query(kBase + 0x1000), da = f.p->mem.query(kBase + 0x2000), bss = f.p->mem.query(kBase + 0x3000);
+    CHECK_EQ(t.type, uint32_t(MT_ModCodeStatic));
+    CHECK_EQ(da.type, uint32_t(MT_ModCodeMutable));
     CHECK_EQ(t.perm, uint32_t(MP_RX));
     CHECK_EQ(ro_.perm, uint32_t(MP_R));
     CHECK_EQ(da.perm, uint32_t(MP_RW));

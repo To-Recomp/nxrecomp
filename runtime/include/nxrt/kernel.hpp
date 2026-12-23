@@ -26,6 +26,7 @@
 #include "nxrt/ipc.hpp"
 #include "nxrt/memory.hpp"
 #include "nxrt/npdm.hpp"
+#include "nxrt/park.hpp"
 #include "nxrt/nso.hpp"
 #include "nxrt/rt.hpp"
 
@@ -231,6 +232,7 @@ public:
     uint64_t last_pc_hint = 0;       // lr at the last SVC, for diagnostics
     uint32_t last_svc = 0;
 
+    ThreadPark park;   // svcSetThreadActivity
     HostThread host;
 };
 
@@ -345,6 +347,8 @@ public:
     std::shared_ptr<KThread> thread_from_handle(KThread& cur, uint32_t h);
     void start_host_thread(KThread& t);
     void thread_main(KThread* t);
+    Result set_thread_activity(KThread& self, KThread& target, bool pause);
+    Result get_thread_context(KThread& target, uint64_t out);
     void wake_one(KThread* t, Result r);                // under lock: unblock t with result r
     void notify_waiters(KSyncObject& o);                // under lock
     Result wait_sync(KThread& t, const uint32_t* hs, uint32_t n, int64_t timeout_ns, int32_t& index);
