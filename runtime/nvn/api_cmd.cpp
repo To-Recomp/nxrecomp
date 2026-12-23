@@ -97,7 +97,7 @@ void register_state_binds(FnTable& t) {
     FN("CommandBufferBindVertexStreamState") {
         auto cb = cb_of(c, "nvnCommandBufferBindVertexStreamState"); int n = I(c, 1);
         for (int i = 0; i < n; i++) { Cmd& m = rec(c, *cb, Op::BindVertexStream, "nvnCommandBufferBindVertexStreamState"); m.u = uint32_t(i); copy_state(m, c, c.x[2] + 8u * uint64_t(i), 8); } });
-    FN("CommandBufferBindProgram") { REC(BindProgram, "BindProgram"); m.o0 = obj_at<ProgramObj>(c, c.x[1], T_Program, "nvnCommandBufferBindProgram"); m.u = U(c, 2); });
+    FN("CommandBufferBindProgram") { REC(BindProgram, "BindProgram"); m.o0 = c.x[1] ? obj_at<ProgramObj>(c, c.x[1], T_Program, "nvnCommandBufferBindProgram") : nullptr; m.u = U(c, 2); });   // Unity binds NULL to unbind
     FN("CommandBufferBindVertexBuffer") { REC(BindVertexBuffers, "BindVertexBuffer"); m.a[0] = c.x[1]; m.v = {c.x[2], c.x[3]}; });
     FN("CommandBufferBindVertexBuffers") {
         REC(BindVertexBuffers, "BindVertexBuffers"); m.a[0] = c.x[1]; int n = I(c, 2);
