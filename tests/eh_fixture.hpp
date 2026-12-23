@@ -4,8 +4,8 @@
 //   TOP  0x10000: bl F                       returns what F returns
 //   F    0x10100: bl M; x0 = 1; ret          landing pad 0x10114: x0 = 42; ret
 //   M    0x10200: bl G; x0 = 2; ret          landing pad 0x10214: x0 = 7;  ret   (a pad that is not the target: the exception must pass through M)
-//   G    0x10300: sp -= 32; sp += 48 (back into F's frame); br 0x10114
-//   G2   0x10400: like G but branches to 0x10108, which is no landing pad
+//   G    0x10300: sp -= 32; x30 = 0x10114; mov sp, (sp + 48) (back into F's frame); ret   (the libunwind jumpto ending: `mov sp, xN ; ret`)
+//   G2   0x10400: sp -= 32; sp += 48; br 0x10108, which is no landing pad
 #pragma once
 #include "analysis.hpp"
 #include "eh.hpp"
@@ -31,7 +31,7 @@ inline nxa::Module make_module() {
     code(kPadF, 0xd2800540); code(kPadF + 4, ldp); code(kPadF + 8, ret);
     code(kM, stp); code(kM + 4, bl(kM + 4, kG)); code(kM + 8, 0xd2800040); code(kM + 12, ldp); code(kM + 16, ret);
     code(kPadM, 0xd28000e0); code(kPadM + 4, ldp); code(kPadM + 8, ret);
-    code(kG, 0xd10083ff); code(kG + 4, 0xd2a00030); code(kG + 8, 0xf2802290); code(kG + 12, 0x9100c3ff); code(kG + 16, br16);
+    code(kG, 0xd10083ff); code(kG + 4, 0xd2a00030); code(kG + 8, 0xf2802290); code(kG + 12, 0xaa1003fe); code(kG + 16, 0x9100c3f1); code(kG + 20, 0x9100023f); code(kG + 24, ret);
     code(kG2, 0xd10083ff); code(kG2 + 4, 0xd2a00030); code(kG2 + 8, 0xf2802110); code(kG2 + 12, 0x9100c3ff); code(kG2 + 16, br16);   // 0x10108
     // MOD0: offsets are relative to the MOD0 address
     std::memcpy(&m.image[kMod0], "MOD0", 4);

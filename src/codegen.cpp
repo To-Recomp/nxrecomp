@@ -67,6 +67,7 @@ struct Gen {
     const FnEnv& env;
     std::string out;
     bool single = false;                 // single-instruction test function
+    bool after_mov_sp = false;           // the previous instruction is `mov sp, xN`: a context restore (see Op::RET)
     std::set<uint64_t> labels;
 
     bool in_fn(uint64_t a) const { if (single) return false; return std::binary_search(env.pcs->begin(), env.pcs->end(), a); }
@@ -141,7 +142,9 @@ void Gen::emit(const Insn& i) {
         return;
     }
     case Op::RET:
-        if (i.rn == 30 && !single) line("return;");
+        // `mov sp, xN ; ret` is how the unwinder's register restore (libunwind jumpto, uw_install_context, longjmp) ends: x30 holds the address to continue
+        // at, usually a C++ landing pad, not the caller. Go through the dispatcher (which throws nxrt::LandingPad for a non-entry address).
+        if (i.rn == 30 && !single && !after_mov_sp) line("return;");
         else line(F("nxrt_dispatch(c, %s); return;", X(i.rn, true).c_str()));
         return;
     case Op::BCond:
@@ -603,6 +606,7 @@ std::string emit_function(const FnEnv& env, uint64_t entry) {
         g.out.swap(save);
         if (g.labels.count(i.pc)) body += F("L_%llx:;\n", (unsigned long long)i.pc);
         body += code;
+        g.after_mov_sp = i.op == Op::AddSubImm && !i.sub && !i.s && i.imm == 0 && i.rd == 31 && i.rn != 31;
     }
     if (!has_pads) return head + body + "}\n";
     // A function that owns C++ landing pads: the guest unwinder ends an unwind with an indirect branch to a pad, which the run-time turns into a host
