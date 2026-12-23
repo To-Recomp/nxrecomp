@@ -263,10 +263,13 @@ uint32_t Gpu::ensure_texture(TextureObj& t) {
     if (fi.compressed && fi.block_w >= 5 && !astc_) die("ASTC texture (format 0x%x) but the GL driver lacks GL_KHR_texture_compression_astc_ldr; a software ASTC decoder is not implemented", t.d.format);
     uint32_t target = gl_target_of(t.d.target);
     if (!target) die("texture target %u (buffer textures) is not implemented", t.d.target);
+    // an error left behind by an earlier unchecked call must not be blamed on this texture
+    if (GLenum stale = gl_.glGetError()) { static int n = 0; if (n++ < 10) std::fprintf(stderr, "[nvn] warning: GL error 0x%x was pending before creating texture obj %llu\n", stale, (unsigned long long)t.id); }
     GLuint id = 0;
     gl_.glCreateTextures(target, 1, &id);
-    int w = t.d.width, h = t.d.height, layers = t.d.layers();
+    int w = std::max(t.d.width, 1), h = std::max(t.d.height, 1), layers = std::max(t.d.layers(), 1);
     int levels = std::max(t.d.levels, 1);
+    { int m = std::max({w, h, t.d.target == NVN_TEXTURE_TARGET_3D ? std::max(t.d.depth, 1) : 1}), mx = 1; while (m > 1) { m >>= 1; mx++; } levels = std::min(levels, mx); }   // more levels than the size allows is an error in GL
     switch (t.d.target) {
     case NVN_TEXTURE_TARGET_1D: gl_.glTextureStorage1D(id, levels, fi.gl_internal, w); break;
     case NVN_TEXTURE_TARGET_1D_ARRAY: gl_.glTextureStorage2D(id, levels, fi.gl_internal, w, layers); break;
@@ -287,7 +290,7 @@ uint32_t Gpu::ensure_texture(TextureObj& t) {
         gl_.glTextureParameteri(id, GL_TEXTURE_SWIZZLE_B, GLint(gl_swz(t.d.swizzle[2]))); gl_.glTextureParameteri(id, GL_TEXTURE_SWIZZLE_A, GLint(gl_swz(t.d.swizzle[3])));
     }
     t.gl = id;
-    check_gl("texture creation");
+    if (GLenum e = gl_.glGetError()) die("OpenGL error 0x%x creating texture obj %llu: %dx%d depth %d layers %d levels %d format 0x%x (%s) target %u samples %d", e, (unsigned long long)t.id, t.d.width, t.d.height, t.d.depth, layers, t.d.levels, t.d.format, fi.name, t.d.target, t.d.samples);
     return id;
 }
 
