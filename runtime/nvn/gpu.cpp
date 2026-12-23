@@ -214,7 +214,14 @@ void Gpu::loop() {
         if (g_retire_pending.exchange(false)) {
             std::vector<uint32_t> t, p;
             { std::lock_guard<std::mutex> lk(g_retire_m); t.swap(g_retire_tex); p.swap(g_retire_prog); }
-            if (!t.empty()) { gl_.glDeleteTextures(GLsizei(t.size()), t.data()); st_->fbos.clear(); st_->views.clear(); }
+            if (!t.empty()) {
+                // Views and framebuffers refer to the retired textures: delete them too (dropping the map entries alone leaked GL objects and their driver memory)
+                std::vector<uint32_t> dead = t;
+                for (auto& kv : st_->views) dead.push_back(kv.second);
+                gl_.glDeleteTextures(GLsizei(dead.size()), dead.data());
+                for (auto& kv : st_->fbos) gl_.glDeleteFramebuffers(1, &kv.second);
+                st_->fbos.clear(); st_->views.clear();
+            }
             for (uint32_t x : p) gl_.glDeleteProgram(x);
         }
         f();
@@ -1099,8 +1106,8 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
             long rss_pages = 0; if (FILE* sm = std::fopen("/proc/self/statm", "r")) { long a; if (std::fscanf(sm, "%ld %ld", &a, &rss_pages) != 2) rss_pages = 0; std::fclose(sm); }
             double secs = std::chrono::duration<double>(tnow - stats_t_).count();
             size_t nlists; { std::lock_guard<std::mutex> lk(nvn_.hm); nlists = nvn_.lists.size(); }
-            std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %ld MiB, list handles %zu, GL textures retired so far %llu\n", (unsigned long long)frames_.load(),
-                         double(frames_.load() - stats_frames_) / secs, secs, rss_pages * 4096 / (1 << 20), nlists, (unsigned long long)retired_total_.load());
+            std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %ld MiB, list handles %zu, GL textures retired so far %llu, live views %zu, framebuffers %zu, samplers %zu\n", (unsigned long long)frames_.load(),
+                         double(frames_.load() - stats_frames_) / secs, secs, rss_pages * 4096 / (1 << 20), nlists, (unsigned long long)retired_total_.load(), st_->views.size(), st_->fbos.size(), st_->samplers.size());
             stats_t_ = tnow; stats_frames_ = frames_.load();
         }
     }
