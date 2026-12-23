@@ -590,6 +590,8 @@ std::string emit_function(const FnEnv& env, uint64_t entry) {
         default: break;
         }
     }
+    const bool has_pads = env.pads && !env.pads->empty();
+    if (has_pads) for (uint64_t pad : *env.pads) g.need_label(pad);
     std::string body;
     std::string head = F("void %s(Ctx& c) {\n", fn_name(entry).c_str());
     for (const Insn& i : ins) {
@@ -602,7 +604,18 @@ std::string emit_function(const FnEnv& env, uint64_t entry) {
         if (g.labels.count(i.pc)) body += F("L_%llx:;\n", (unsigned long long)i.pc);
         body += code;
     }
-    return head + body + "}\n";
+    if (!has_pads) return head + body + "}\n";
+    // A function that owns C++ landing pads: the guest unwinder ends an unwind with an indirect branch to a pad, which the run-time turns into a host
+    // exception (nxrt::LandingPad). It unwinds the host frames of the callees; the frame whose guest stack contains the restored sp resumes at the pad.
+    std::string wrap = head;
+    wrap += "    const uint64_t eh_sp = c.sp;\n    uint64_t eh_pad = 0;\neh_again:\n    try {\n        switch (eh_pad) {\n        case 0: break;\n";
+    for (uint64_t pad : *env.pads) wrap += F("        case %s: goto L_%llx;\n", H(pad).c_str(), (unsigned long long)pad);
+    wrap += "        default: nxrt_bad_landing_pad(c, eh_pad);\n        }\n";
+    wrap += body;
+    wrap += "    } catch (const LandingPad& lp) {\n        if (c.sp > eh_sp) throw;\n        switch (lp.target) {\n";
+    for (uint64_t pad : *env.pads) wrap += F("        case %s:\n", H(pad).c_str());
+    wrap += "            eh_pad = lp.target; goto eh_again;\n        default: throw;\n        }\n    }\n}\n";
+    return wrap;
 }
 
 std::string emit_single(const std::string& name, uint32_t word, uint64_t pc) {

@@ -1,4 +1,5 @@
 #include "analysis.hpp"
+#include "eh.hpp"
 #include "nxrt/ops.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -13,7 +14,7 @@ using a64::Insn;
 using a64::Op;
 
 const char* origin_name(Origin o) {
-    static const char* n[] = {"entry", "dynsym", "bl-target", "pointer-table", "code-address", "tail-call", "prologue-scan", "gap-scan"};
+    static const char* n[] = {"entry", "dynsym", "bl-target", "pointer-table", "code-address", "tail-call", "prologue-scan", "gap-scan", "eh-frame"};
     return n[size_t(o)];
 }
 
@@ -291,6 +292,7 @@ struct Analyzer {
     void scan(uint64_t entry, ScanResult& r) {
         std::unordered_set<uint64_t> seen;
         std::vector<uint64_t> stack{entry};
+        for (auto pr = p.eh_pads.equal_range(entry); pr.first != pr.second; ++pr.first) if (p.in_text(pr.first->second)) stack.push_back(pr.first->second);   // landing pads: entered by the unwinder only
         const bool near_ok = true; (void)near_ok;
         auto is_tail_target = [&](uint64_t t) {
             if (t == entry) return false;
@@ -364,6 +366,8 @@ struct Analyzer {
         Function f;
         f.entry = entry; f.origin = entries[entry];
         f.pcs = std::move(r.pcs); f.tables = std::move(r.tables); f.indirect_tail = std::move(r.itail);
+        for (auto pr = p.eh_pads.equal_range(entry); pr.first != pr.second; ++pr.first) if (std::binary_search(f.pcs.begin(), f.pcs.end(), pr.first->second)) f.pads.push_back(pr.first->second);
+        std::sort(f.pads.begin(), f.pads.end()); f.pads.erase(std::unique(f.pads.begin(), f.pads.end()), f.pads.end());
         f.noreturn = !r.exits;
         for (uint64_t pc : f.pcs) mark(pc, entry);
         for (uint64_t t : r.calls) add_entry(t, Origin::BlTarget);
@@ -436,6 +440,7 @@ void discover(Program& p) {
     // seeds
     for (auto& m : p.mods) a.add_entry(m.text_begin, Origin::Entry);
     for (auto& e : p.exports) if (p.in_text(e.addr)) a.add_entry(e.addr, Origin::DynSym);
+    for (uint64_t f : p.eh_fdes) a.add_entry(f, Origin::Eh);
     a.run_worklist();
     auto resplit = [&]() {
         // functions that swallowed the entry of another function (it was discovered later): rescan them
@@ -652,8 +657,23 @@ bool analyze(const std::string& dir, const std::vector<std::string>& names, Prog
             }
         }
     }
+    size_t eh_fdes = 0;
+    for (size_t i = 0; i < out.mods.size(); ++i) {       // C++ exception tables: function starts and landing pads
+        EhInfo eh;
+        if (!read_eh(out.mods[i], lm[i].nso.mod0_offset, eh)) continue;
+        out.eh_fdes.insert(eh.fde_starts.begin(), eh.fde_starts.end());
+        for (auto& pr : eh.pads) out.eh_pads.insert(pr);
+        eh_fdes += eh.n_fdes;
+    }
     out.entry = out.mods[0].text_begin;
     discover(out);
+    out.stats.eh_fdes = eh_fdes;
+    for (auto& pr : out.eh_pads) {
+        auto it = out.by_entry.find(pr.first);
+        bool found = false;
+        if (it != out.by_entry.end()) for (uint64_t a : out.fns[it->second].pads) if (a == pr.second) found = true;
+        if (found) ++out.stats.eh_pads; else ++out.stats.eh_pads_lost;
+    }
     return true;
 }
 

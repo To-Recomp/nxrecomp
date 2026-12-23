@@ -8,6 +8,7 @@ static void stub(const char* what) { std::fprintf(stderr, "stub run-time: %s cal
 void nxrt_dispatch(nxrt::Ctx&, uint64_t) { stub("nxrt_dispatch"); }
 void nxrt_svc(nxrt::Ctx&, uint32_t) { stub("nxrt_svc"); }
 void nxrt_undefined(nxrt::Ctx&, uint32_t w, uint64_t pc) { std::fprintf(stderr, "undefined 0x%08x at 0x%llx\n", w, (unsigned long long)pc); std::abort(); }
+void nxrt_bad_landing_pad(nxrt::Ctx&, uint64_t) { stub("nxrt_bad_landing_pad"); std::abort(); }
 void nxrt_brk(nxrt::Ctx&, uint32_t) { stub("nxrt_brk"); }
 void nxrt_poll(nxrt::Ctx&) {}
 uint64_t nxrt_sysreg_read(nxrt::Ctx&, uint32_t) { stub("nxrt_sysreg_read"); return 0; }
