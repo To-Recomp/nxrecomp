@@ -1,5 +1,8 @@
 // GPU worker: context ownership, command playback, textures, presentation. See docs/NVN.md.
 #include "gpu.hpp"
+#if defined(__linux__)
+#include <execinfo.h>
+#endif
 #include <chrono>
 #include <algorithm>
 #include <cstdarg>
@@ -194,6 +197,10 @@ void Gpu::loop() {
         gl_.glCreateBuffers(1, &st_->ring);
         gl_.glNamedBufferStorage(st_->ring, GLsizeiptr(st_->ring_cap), nullptr, GL_DYNAMIC_STORAGE_BIT);
         gl_.glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+        if (std::getenv("NXRT_NVN_GL_DEBUG") && gl_.glDebugMessageCallback) {      // synchronous KHR_debug messages with the current command and a host backtrace
+            gl_.glEnable(0x92E0 /* GL_DEBUG_OUTPUT */); gl_.glEnable(0x8242 /* GL_DEBUG_OUTPUT_SYNCHRONOUS */);
+            gl_.glDebugMessageCallback(reinterpret_cast<void*>(&Gpu::gl_debug_cb), this);
+        }
         gl_.glEnable(GL_PROGRAM_POINT_SIZE);
         gl_.glEnable(GL_FRAMEBUFFER_SRGB);              // sRGB attachments blend and store in linear space, as on the hardware
         gl_.glPixelStorei(GL_UNPACK_ALIGNMENT, 1); gl_.glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -759,6 +766,15 @@ void Gpu::finish_gl(const char* why) {
     gl_.glDeleteSync(sy);
 }
 
+void NXGL_CALL Gpu::gl_debug_cb(unsigned source, unsigned type, unsigned id, unsigned severity, int length, const char* msg, const void* user) {
+    if (type != 0x824C /* ERROR */ && type != 0x824E /* UNDEFINED_BEHAVIOR */) return;
+    const Gpu* g = static_cast<const Gpu*>(user);
+    std::fprintf(stderr, "[nvn] GL debug (source 0x%x type 0x%x id %u severity 0x%x) while executing command op %d, frame %llu: %.*s\n", source, type, id, severity, g->cur_op_, (unsigned long long)g->frames_.load(), length, msg);
+#if defined(__linux__)
+    void* bt[24]; int n = backtrace(bt, 24); backtrace_symbols_fd(bt, n, 2);
+#endif
+}
+
 void Gpu::dump_recent() {
     auto hash = [](const std::shared_ptr<ProgramObj>& p, uint32_t stage) -> unsigned long long {
         if (!p) return 0; for (const StageGlsl& sg : p->glsl) if (sg.stage == stage) { uint64_t v = 1469598103934665603ull; for (unsigned char ch : sg.source) v = (v ^ ch) * 1099511628211ull; return v; } return 0; };
@@ -900,6 +916,7 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
 
 void Gpu::exec(const Cmd& c) {
     State& s = *st_;
+    cur_op_ = int(c.op);
     switch (c.op) {
     case Op::Nop: break;
     case Op::BindBlend: { BlendStateData b; std::memcpy(&b, c.state, 8); s.blend[b.target_overlap & 7] = b; break; }

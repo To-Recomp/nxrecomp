@@ -70,6 +70,8 @@ private:
     void note_draw(const DrawRec& r) { recent_[recent_n_.load() & 63] = r; recent_n_++; }
 public:
     void dump_recent();
+    int cur_op_ = -1;
+    static void NXGL_CALL gl_debug_cb(unsigned source, unsigned type, unsigned id, unsigned severity, int length, const char* msg, const void* user);
     void finish_gl(const char* why);
 private:
     void draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance);

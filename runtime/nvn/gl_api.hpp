@@ -149,7 +149,7 @@ enum : GLenum {
     X(void, glDrawArraysInstancedBaseInstance, (GLenum, GLint, GLsizei, GLsizei, GLuint)) \
     X(void, glDrawElementsInstancedBaseVertexBaseInstance, (GLenum, GLsizei, GLenum, const void*, GLsizei, GLint, GLuint)) \
     X(void, glMultiDrawArraysIndirect, (GLenum, const void*, GLsizei, GLsizei)) X(void, glMultiDrawElementsIndirect, (GLenum, GLenum, const void*, GLsizei, GLsizei)) \
-    X(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*)) X(void, glMemoryBarrier, (GLbitfield)) X(void, glFinish, ()) X(void, glGenQueries, (GLsizei, GLuint*)) X(void, glBeginQuery, (GLenum, GLuint)) X(void, glEndQuery, (GLenum)) X(void, glGetQueryObjectuiv, (GLuint, GLenum, GLuint*)) X(void, glFlush, ()) X(void*, glFenceSync, (GLenum, GLbitfield)) X(GLenum, glClientWaitSync, (void*, GLbitfield, GLuint64)) X(void, glDeleteSync, (void*)) \
+    X(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*)) X(void, glMemoryBarrier, (GLbitfield)) X(void, glFinish, ()) X(void, glGenQueries, (GLsizei, GLuint*)) X(void, glBeginQuery, (GLenum, GLuint)) X(void, glEndQuery, (GLenum)) X(void, glGetQueryObjectuiv, (GLuint, GLenum, GLuint*)) X(void, glFlush, ()) X(void, glDebugMessageCallback, (void*, const void*)) X(void*, glFenceSync, (GLenum, GLbitfield)) X(GLenum, glClientWaitSync, (void*, GLbitfield, GLuint64)) X(void, glDeleteSync, (void*)) \
     X(void, glCopyImageSubData, (GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei)) \
     X(void, glDispatchCompute, (GLuint, GLuint, GLuint)) X(void, glPixelStorei, (GLenum, GLint)) \
     X(void, glTextureView, (GLuint, GLenum, GLuint, GLenum, GLuint, GLuint, GLuint, GLuint)) \

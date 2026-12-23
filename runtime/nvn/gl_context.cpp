@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "gl_context.hpp"
 #include <cstring>
 
@@ -99,7 +100,9 @@ public:
             const EGLint cfgAttr[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE};
             EGLConfig cfg = nullptr; EGLint n = 0;
             if (!choose(d, cfgAttr, &cfg, 1, &n) || n < 1) continue;
-            const EGLint ctxAttr[] = {EGL_CONTEXT_MAJOR_VERSION, 4, EGL_CONTEXT_MINOR_VERSION, 5, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
+            const bool dbg = std::getenv("NXRT_NVN_GL_DEBUG") != nullptr;                      // debug context: GL reports the call that raised an error (see Gpu::loop)
+            const EGLint ctxAttr[] = {EGL_CONTEXT_MAJOR_VERSION, 4, EGL_CONTEXT_MINOR_VERSION, 5, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                                      0x31B0 /* EGL_CONTEXT_OPENGL_DEBUG */, dbg ? 1 : 0, EGL_NONE};
             EGLContext c = create(d, cfg, nullptr, ctxAttr);
             if (!c) continue;
             dpy = d; ctx = c;
