@@ -70,9 +70,10 @@ struct Sym {
 struct State { Sym r[256]; };
 struct Insn { uint32_t pc = 0; uint64_t w = 0; const OpRow* op = nullptr; };
 struct Block { uint32_t pc = 0; std::vector<Insn> ins; };
+// One hardware stack of typed tokens: 'S' (SSY), 'B' (PBK), 'C' (PCNT), each with its target address
 struct Stacks {
-    std::vector<uint32_t> ssy, pbk, pcnt;
-    bool operator==(const Stacks& o) const { return ssy == o.ssy && pbk == o.pbk && pcnt == o.pcnt; }
+    std::vector<std::pair<char, uint32_t>> t;
+    bool operator==(const Stacks& o) const { return t == o.t; }
 };
 struct TexKind {
     int dim = 1; bool array = false, shadow = false, ms = false;                    // dim: 0 = 1D, 1 = 2D, 2 = 3D, 3 = cube
@@ -115,7 +116,7 @@ private:
     const uint8_t* mem_; ShaderSource src_; StageGlsl& out_;
     bool loaded_ = false;
     Sph sph_;
-    uint32_t const_off_ = 0, code_at_ = 0, code_end_ = 0, max_pc_ = 0;
+    uint32_t const_off_ = 0, code_at_ = 0, max_pc_ = 0;
     uint64_t read_end_ = 0;
     uint32_t local_size_[3] = {1, 1, 1};
     // program
@@ -131,7 +132,6 @@ private:
     std::string body_;
     std::set<int> regs_, preds_;
     std::set<int> ins_, outs_, vs_ins_;        // generic attribute indices
-    std::set<int> used_in_comps_;
     uint32_t ubo_words_[14] = {};
     bool uses_fragw_ = false, alpha_test_ = false, uses_layer_ = false, uses_cc_ = false;
     std::map<std::string, const char*> helpers_;
@@ -267,7 +267,7 @@ std::string Translator::attr_in(uint32_t addr, bool ipa) {
     bool fs = sph_.stage == kStageFragment;
     if (addr >= 0x80 && addr < 0x280) {
         int n = int((addr - 0x80) >> 4), c = int((addr >> 2) & 3);
-        ins_.insert(n); used_in_comps_.insert(n * 4 + c);
+        ins_.insert(n);
         std::string e = fmt(fs ? "i_%d[%d]" : "a_%d[%d]", n, c);
         if (ipa) {
             // Perspective-correct varyings: the hardware hands out attribute/w; GL hands out the corrected value, so scale by 1/w (gl_FragCoord.w)
@@ -1162,6 +1162,11 @@ void Translator::insn(const Insn& in) {
         auto cvx = [&](const char* v) { if (!cs) fail("S2R of compute special register %u outside a compute shader", sr); set_u(w, d, v); };
         switch (sr) {
         case 18: set_f(w, d, "1.0"); break;                                              // SR_Y_DIRECTION
+        case 0:                                                                          // SR_LANEID: quad lane in fragment shaders (the emulated SHFL/FSWZADD domain), invocation index in compute
+            if (sph_.stage == kStageFragment) { need("quad"); set_u(w, d, "quad_lane()"); }
+            else if (cs) set_u(w, d, "(gl_LocalInvocationIndex & 31u)");
+            else fail("S2R SR_LANEID in a vertex shader");
+            break;
         case 0x21: cvx("gl_LocalInvocationID.x"); break; case 0x22: cvx("gl_LocalInvocationID.y"); break; case 0x23: cvx("gl_LocalInvocationID.z"); break;
         case 0x25: cvx("gl_WorkGroupID.x"); break; case 0x26: cvx("gl_WorkGroupID.y"); break; case 0x27: cvx("gl_WorkGroupID.z"); break;
         case 0x13: if (sph_.stage != kStageFragment) fail("S2R SR_THREAD_KILL outside a fragment shader"); set_u(w, d, "(gl_HelperInvocation ? 1u : 0u)"); break;
@@ -1341,8 +1346,9 @@ void Translator::discover() {
     }
 }
 
-// Walks the blocks with the SSY / PBK / PCNT stacks and turns SYNC / BRK / CONT into jumps to the recorded targets. Arriving at an address that sits on top of a stack (by fall-through
-// or branch) pops it: that is the reconvergence point.
+// Walks the blocks with the hardware's token stack and turns SYNC / BRK / CONT into jumps to the recorded targets. SYNC/BRK/CONT take the nearest token of their kind and drop
+// everything above it (a BRK out of an SSY region abandons the SSY token). Arriving at an address that sits on top of the stack (by fall-through or branch) pops it: that is the
+// reconvergence point.
 void Translator::resolve_stacks() {
     struct Item { uint32_t pc; Stacks st; bool direct; };
     std::map<uint32_t, Stacks> seen;
@@ -1350,7 +1356,7 @@ void Translator::resolve_stacks() {
     while (!work.empty()) {
         Item it = std::move(work.back()); work.pop_back();
         Stacks st = it.st;
-        if (!it.direct) for (auto* s : {&st.ssy, &st.pbk, &st.pcnt}) if (!s->empty() && s->back() == it.pc) s->pop_back();
+        if (!it.direct && !st.t.empty() && st.t.back().second == it.pc) st.t.pop_back();
         auto f = seen.find(it.pc);
         if (f != seen.end()) { if (!(f->second == st)) fail("address 0x%x is reached with different SSY/PBK/PCNT stacks", it.pc); continue; }
         seen[it.pc] = st;
@@ -1363,15 +1369,17 @@ void Translator::resolve_stacks() {
             std::string_view name = i.op->name; uint64_t w = i.w;
             bool uncond = is_uncond(w);
             if (name != "Ssy" && name != "Pbk" && name != "Pcnt" && is_dead(w)) continue;
-            if (name == "Ssy") st.ssy.push_back(branch_target(i));
-            else if (name == "Pbk") st.pbk.push_back(branch_target(i));
-            else if (name == "Pcnt") st.pcnt.push_back(branch_target(i));
+            if (name == "Ssy") st.t.push_back({'S', branch_target(i)});
+            else if (name == "Pbk") st.t.push_back({'B', branch_target(i)});
+            else if (name == "Pcnt") st.t.push_back({'C', branch_target(i)});
             else if (name == "Sync" || name == "Brk" || name == "Cont") {
-                std::vector<uint32_t>& stk = name == "Sync" ? st.ssy : name == "Brk" ? st.pbk : st.pcnt;
-                if (stk.empty()) fail("%s at 0x%x with an empty %s stack", std::string(name).c_str(), i.pc, name == "Sync" ? "SSY" : name == "Brk" ? "PBK" : "PCNT");
-                uint32_t t = stk.back();
+                char kind = name == "Sync" ? 'S' : name == "Brk" ? 'B' : 'C';
+                size_t k = st.t.size();
+                while (k > 0 && st.t[k - 1].first != kind) k--;
+                if (k == 0) fail("%s at 0x%x without a matching %s token on the stack", std::string(name).c_str(), i.pc, kind == 'S' ? "SSY" : kind == 'B' ? "PBK" : "PCNT");
+                uint32_t t = st.t[k - 1].second;
                 jump_[i.pc] = t; jump_targets_.insert(t); sc.push_back(t);
-                Stacks st2 = st; (name == "Sync" ? st2.ssy : name == "Brk" ? st2.pbk : st2.pcnt).pop_back();
+                Stacks st2 = st; st2.t.resize(k - 1);
                 work.push_back({t, st2, true});
                 if (uncond) { open_end = false; break; }
             }
