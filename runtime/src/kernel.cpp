@@ -77,7 +77,7 @@ size_t HandleTable::count() const {
 }
 
 // ---- process ------------------------------------------------------------------------------------------------------------
-Process::Process(const ProcessConfig& c) : cfg(c), host(make_null_backend()), start_(std::chrono::steady_clock::now()) {
+Process::Process(const ProcessConfig& c) : cfg(c), host(make_null_backend(c.time_scale)), start_(std::chrono::steady_clock::now()) {
     install_park_handler([]() -> ThreadPark* { return tl_thread ? &tl_thread->park : nullptr; });
 }
 
@@ -98,7 +98,8 @@ Process::~Process() {
 }
 
 uint64_t Process::ns_since_start() const {
-    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count());
+    double ns = double(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count());
+    return uint64_t(cfg.time_scale == 1.0 ? ns : ns * cfg.time_scale);
 }
 uint64_t Process::tick() const {
     constexpr uint64_t kFreq = 19200000ull;
@@ -362,8 +363,8 @@ namespace {
 using Lk = std::unique_lock<std::mutex>;
 struct Deadline {
     bool infinite = true; std::chrono::steady_clock::time_point tp;
-    explicit Deadline(int64_t ns) {
-        if (ns >= 0 && ns < (int64_t(1) << 60)) { infinite = false; tp = std::chrono::steady_clock::now() + std::chrono::nanoseconds(ns); }
+    Deadline(int64_t ns, double scale) {
+        if (ns >= 0 && ns < (int64_t(1) << 60)) { infinite = false; tp = std::chrono::steady_clock::now() + std::chrono::nanoseconds(scale == 1.0 ? ns : int64_t(double(ns) / scale)); }
     }
 };
 // Wait until t.woken; false on timeout. Throws ProcessExit if the process is terminating.
@@ -395,7 +396,7 @@ Result Process::wait_sync(KThread& t, const uint32_t* hs, uint32_t n, int64_t ti
         if (!so) return rc::InvalidHandle;
         keep.push_back(o); objs.push_back(so);
     }
-    Deadline dl(timeout);
+    Deadline dl(timeout, cfg.time_scale);
     Lk lk(lock);
     bool registered = false;
     Result res = rc::Success;
@@ -424,7 +425,7 @@ Result Process::sleep(KThread& t, int64_t ns) {
         std::this_thread::sleep_for(std::chrono::microseconds(50));
         return rc::Success;
     }
-    Deadline dl(ns);
+    Deadline dl(ns, cfg.time_scale);
     Lk lk(lock);
     t.wait = WaitKind::Sleep; t.woken = false;
     block_(*this, t, lk, dl);
@@ -467,7 +468,7 @@ Result Process::arbitrate_lock(KThread& t, uint32_t owner_h, uint64_t addr, uint
     if (!handles.get_as<KThread>(owner_h)) return rc::InvalidHandle;
     t.wait_addr = addr; t.mutex_tag = tag; t.wait_seq = wait_seq_++; t.wait = WaitKind::ArbLock; t.woken = false;
     mutex_waiters_.push_back(&t);
-    block_(*this, t, lk, Deadline(-1));
+    block_(*this, t, lk, Deadline(-1, 1.0));
     erase_ptr(mutex_waiters_, &t);
     t.wait = WaitKind::None;
     return t.wake_result;
@@ -507,7 +508,7 @@ Result Process::wait_pwk(KThread& t, uint64_t addr, uint64_t key, uint32_t tag, 
     if (timeout == 0) return rc::TimedOut;
     t.wait_addr = addr; t.cv_key = key; t.mutex_tag = tag; t.wait_seq = wait_seq_++; t.wait = WaitKind::CondVar; t.woken = false;
     condvar_.push_back(&t);
-    bool ok = block_(*this, t, lk, Deadline(timeout));
+    bool ok = block_(*this, t, lk, Deadline(timeout, cfg.time_scale));
     erase_ptr(condvar_, &t);
     erase_ptr(mutex_waiters_, &t);
     t.wait = WaitKind::None;
@@ -544,7 +545,7 @@ Result Process::wait_for_address(KThread& t, uint64_t addr, uint32_t type, int32
     if (timeout == 0) return rc::TimedOut;
     t.wait_addr = addr; t.wait_seq = wait_seq_++; t.wait = WaitKind::AddrArb; t.woken = false;
     arb_waiters_.push_back(&t);
-    bool ok = block_(*this, t, lk, Deadline(timeout));
+    bool ok = block_(*this, t, lk, Deadline(timeout, cfg.time_scale));
     erase_ptr(arb_waiters_, &t);
     t.wait = WaitKind::None;
     return ok ? rc::Success : rc::TimedOut;

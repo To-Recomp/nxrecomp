@@ -87,9 +87,11 @@ void device_get_proc_address(Ctx& c) {
 
 class ScreenshotPresenter final : public Presenter {
 public:
-    ScreenshotPresenter(std::shared_ptr<Presenter> next, double after, std::string file) : next_(std::move(next)), after_(after), interval_(after), file_(std::move(file)), t0_(std::chrono::steady_clock::now()) {}
+    ScreenshotPresenter(std::shared_ptr<Presenter> next, double after, std::string file, bool by_frame) : next_(std::move(next)), after_(after), interval_(after), file_(std::move(file)), by_frame_(by_frame), t0_(std::chrono::steady_clock::now()) {}
+    double elapsed(uint64_t number) const { return by_frame_ ? double(number) : std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count(); }
+    bool wants(uint64_t number) override { return (!done_ && elapsed(number) >= after_) || (next_ && next_->wants(number)); }
     void present(const Frame& f) override {
-        double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
+        double el = elapsed(f.number);
         if (!done_ && el >= after_) {
             // a file name containing "%d" makes the screenshot periodic: one every `after_` seconds, numbered by the elapsed second
             bool periodic = file_.find("%d") != std::string::npos;
@@ -99,10 +101,10 @@ public:
             if (!write_png(name, f.width, f.height, f.rgba)) std::fprintf(stderr, "[nvn] cannot write screenshot %s\n", name.c_str());
             else std::fprintf(stderr, "[nvn] screenshot of frame %llu (%ux%u) written to %s\n", (unsigned long long)f.number, f.width, f.height, name.c_str());
         }
-        if (next_) next_->present(f);
+        if (next_ && next_->wants(f.number)) next_->present(f);
     }
 private:
-    std::shared_ptr<Presenter> next_; double after_, interval_; std::string file_; std::chrono::steady_clock::time_point t0_; bool done_ = false;
+    std::shared_ptr<Presenter> next_; double after_, interval_; std::string file_; bool by_frame_; std::chrono::steady_clock::time_point t0_; bool done_ = false;
 };
 } // namespace
 
@@ -111,7 +113,7 @@ bool install(Process& p, const GeneratedProgram& prog, Config cfg, std::string& 
     for (uint32_t i = 0; i < prog.n_exports; i++) if (!std::strcmp(prog.exports[i].name, "nvnBootstrapLoader")) addr = prog.exports[i].addr;
     if (!addr) { err = "the program exports no nvnBootstrapLoader"; return false; }
     if (cfg.screenshot_after > 0 && !cfg.screenshot_file.empty())
-        cfg.presenter = std::make_shared<ScreenshotPresenter>(cfg.presenter, cfg.screenshot_after, cfg.screenshot_file);
+        cfg.presenter = std::make_shared<ScreenshotPresenter>(cfg.presenter, cfg.screenshot_after, cfg.screenshot_file, cfg.screenshot_by_frame);
     if (!cfg.shader_compiler) cfg.shader_compiler = &translate_maxwell;
     Nvn& n = p.ext<Nvn>("nvn");
     n.cfg = std::move(cfg);

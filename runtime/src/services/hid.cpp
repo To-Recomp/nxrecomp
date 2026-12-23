@@ -31,7 +31,7 @@ struct HidState {
         auto next = std::chrono::steady_clock::now();
         while (!stop) {
             if (active) update();
-            next += std::chrono::microseconds(16667);
+            next += proc.real_us(16667);
             std::this_thread::sleep_until(next);
         }
     }
@@ -41,7 +41,7 @@ struct HidState {
         // A console always has a controller (the attached Joy-Cons): without one the game pauses with a "controller
         // disconnected" box, so the pad is reported connected even when the host has none (buttons then read as released).
         pad.connected = true;
-        double t = double(proc.ns_since_start()) / 1e9;
+        double t = proc.cfg.pad_clock_frames ? double(proc.frames.load()) : double(proc.ns_since_start()) / 1e9;
         for (const auto& s : proc.cfg.scripted_input) {
             if (t < s.at || t >= s.at + s.hold) continue;
             pad.connected = true; pad.buttons |= s.buttons;

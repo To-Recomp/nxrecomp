@@ -263,6 +263,12 @@ struct ProcessConfig {
     double screenshot_sec = 0;                  // --screenshot SEC FILE: save the first frame presented after SEC seconds
     std::string screenshot_file;
     bool log_nvn = false;                       // --log-nvn
+    // ---- test accelerators (docs: README "Test tools") ----
+    double time_scale = 1.0;                    // --time-scale N: the guest clock and every wait, vsync and audio cadence run N times faster (headless only)
+    bool no_present = false;                    // --no-present: read frames back from the GPU only for screenshots
+    bool pad_clock_frames = false;              // --pad-clock frames: --press/--stick/--screenshot times are presented-frame numbers
+    struct Poke { uint64_t addr, value; uint32_t size; uint64_t at_frame; };
+    std::vector<Poke> pokes;                    // --poke ADDR VAL AT_FRAME [SIZE]: write guest memory once the frame is presented (TEST states only)
 };
 
 class Process {
@@ -300,6 +306,9 @@ public:
     uint32_t make_session(std::shared_ptr<Interface> root);         // new client session handle served by root
     KThread* current_thread() const;
     uint64_t tick() const;                                          // 19.2 MHz counter
+    std::atomic<uint64_t> frames{0};                                // frames presented so far (NVN back end)
+    int64_t real_ns(int64_t guest_ns) const { return cfg.time_scale == 1.0 ? guest_ns : int64_t(double(guest_ns) / cfg.time_scale); }
+    std::chrono::microseconds real_us(int64_t guest_us) const { return std::chrono::microseconds(real_ns(guest_us)); }
     uint64_t ns_since_start() const;
     [[noreturn]] void fatal(const char* fmt, ...) const;
     void log(const char* tag, const char* fmt, ...) const;

@@ -243,7 +243,7 @@ Result Process::reply_and_receive(KThread& t, uint64_t buf, uint64_t size, const
     lk.lock();
     bool registered = false;
     Result res = rc::Success;
-    auto dl = timeout >= 0 && timeout < (int64_t(1) << 60) ? std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout) : std::chrono::steady_clock::time_point::max();
+    auto dl = timeout >= 0 && timeout < (int64_t(1) << 60) ? std::chrono::steady_clock::now() + std::chrono::nanoseconds(real_ns(timeout)) : std::chrono::steady_clock::time_point::max();
     for (;;) {
         if (terminating_) throw ProcessExit{0};
         if (t.cancel_sync) { t.cancel_sync = false; res = rc::Cancelled; break; }

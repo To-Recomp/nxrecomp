@@ -21,7 +21,7 @@ struct ViState {
         if (th.joinable()) return;
         th = std::thread([this] {
             auto next = std::chrono::steady_clock::now();
-            while (!stop) { vsync->signal(); next += std::chrono::microseconds(16667); std::this_thread::sleep_until(next); }
+            while (!stop) { vsync->signal(); next += proc.real_us(16667); std::this_thread::sleep_until(next); }
         });
     }
     Process& proc;

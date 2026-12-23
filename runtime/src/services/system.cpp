@@ -136,7 +136,11 @@ int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
     unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + int64_t(doe) - 719468;
 }
-int64_t posix_now() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+// Wall-clock seconds as the guest sees them: the host clock at the first query, then advancing with the (possibly --time-scale'd) guest clock.
+int64_t posix_now(const Process& p) {
+    static const int64_t base = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() - int64_t(p.ns_since_start() / 1000000000ull);
+    return base + int64_t(p.ns_since_start() / 1000000000ull);
+}
 
 // Time shared memory (0x1000 bytes, layout as in the time sysmodule): lock-free double-buffered records
 //   0x00 steady clock context  {u32 counter, pad, 2 x {u64 internal offset, u128 clock source id}}
@@ -152,7 +156,7 @@ struct TimeState {
         uint8_t c[0x18] = {}; std::memcpy(c, &steady_base_ns, 8); std::memcpy(c + 8, id, 16);
         publish(0x00, 4, c, sizeof c);
         // system clock contexts: current time = steady seconds + offset
-        int64_t offset = posix_now() - steady_now_s;
+        int64_t offset = posix_now(p) - steady_now_s;
         uint8_t sc[0x20] = {}; std::memcpy(sc, &offset, 8); std::memcpy(sc + 8, &steady_now_s, 8); std::memcpy(sc + 16, id, 16);
         publish(0x38, 4, sc, sizeof sc);
         publish(0x80, 4, sc, sizeof sc);
@@ -175,7 +179,7 @@ public:
         cmd(0, "GetCurrentTime", &ISystemClock::GetCurrentTime);
         cmd(2, "GetSystemClockContext", &ISystemClock::GetContext);
     }
-    Result GetCurrentTime(IpcCall& c) { c.push<int64_t>(posix_now()); return 0; }
+    Result GetCurrentTime(IpcCall& c) { c.push<int64_t>(posix_now(proc)); return 0; }
     Result GetContext(IpcCall& c) {
         uint8_t ctx[0x20] = {};
         int64_t tp = int64_t(proc.ns_since_start() / 1000000000ull) + 100000;

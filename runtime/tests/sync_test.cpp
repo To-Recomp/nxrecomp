@@ -278,6 +278,21 @@ void test_sleep() {
     CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(25));
     sv(c, 0x0B, 0);   // yield returns at once
 }
+
+// --time-scale 4: a 400 ms guest sleep takes about 100 ms of real time while the guest tick counter (19.2 MHz) still advances by the guest duration.
+void test_time_scale() {
+    Fix f(4.0);
+    Ctx& c = f.tmain->ctx; c.rt = f.tmain; c.mem = f.p->mem.base();
+    uint64_t k0 = sv(c, 0x1E);
+    auto t0 = std::chrono::steady_clock::now();
+    sv(c, 0x0B, 400'000'000);
+    auto real = std::chrono::steady_clock::now() - t0;
+    uint64_t dk = sv(c, 0x1E) - k0;
+    CHECK(real >= std::chrono::milliseconds(95));
+    CHECK(real < std::chrono::milliseconds(380));
+    CHECK(dk >= 7'680'000);                       // 0.4 s * 19.2 MHz
+    CHECK(dk < 2 * 7'680'000);                    // not an unscaled clock's 0.4 s either way: well under double
+}
 } // namespace
 
 int main() {
@@ -290,5 +305,6 @@ int main() {
     test_events_and_wait_sync();
     test_cancel_and_thread_exit();
     test_sleep();
+    test_time_scale();
     TEST_MAIN_END();
 }

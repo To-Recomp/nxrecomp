@@ -216,7 +216,7 @@ public:
         }
     }
     void run() {
-        const auto frame = std::chrono::nanoseconds(uint64_t(cfg_.sample_count) * 1000000000ull / cfg_.sample_rate);
+        const auto frame = std::chrono::nanoseconds(proc.real_ns(int64_t(uint64_t(cfg_.sample_count) * 1000000000ull / cfg_.sample_rate)));
         auto next = std::chrono::steady_clock::now();
         while (!stop_) {
             next += frame;

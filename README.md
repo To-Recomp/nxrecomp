@@ -77,6 +77,17 @@ Services (`sm:` is the only named port; `sm:GetService` aborts naming any other 
 | `time:u`, `time:s` | standard user/network/local clocks, steady clock, time zone service (always UTC) |
 | `pctl`, `acc:u0`, `csrng`, `aoc:u` | minimal single-user answers, random bytes, no add-on content |
 
+### Test tools of `nx-run`
+
+They exist to reach a game state quickly and reproducibly on a headless machine. Results obtained with them must say so.
+
+| option | effect |
+|---|---|
+| `--time-scale N` | the guest clock (`GetSystemTick`, time:u/s, time shared memory), `SleepThread`, `WaitSynchronization`/`WaitProcessWideKey`/`ReplyAndReceive` timeouts, the vi vsync event, the hid sampling, audout/audren release pacing and the present pacing all run N times faster (0.1..100, `--headless` only: a real audio device cannot follow). The game's own 30 fps pacing therefore shrinks N-fold as long as the CPU keeps up. |
+| `--no-present` | no window; pixels are read back from the GPU only for screenshots (headless already skips the read-back unless a screenshot is due). |
+| `--pad-clock frames` | `--press`/`--stick`/`--screenshot`/`--poke` times are numbers of presented frames instead of seconds, so scripts are deterministic against the game's own progress and independent of host speed. |
+| `--poke ADDR[/SIZE] VALUE FRAME` | writes 1, 2, 4 (default) or 8 bytes of guest memory once FRAME frames have been presented (reaching a test state; unmapped addresses abort). |
+
 ## Graphics (`runtime/nvn/`, library `nxrt_nvn`, details in `docs/NVN.md`)
 
 The game's NVN driver is replaced: `nvnBootstrapLoader` is overridden and hands out host implementations of the NVN functions (493 of the 535 the game requests; the rest abort naming themselves when called: compute, transform feedback, tessellation, image bindings, storage buffers, `DrawTexture`, virtual/sparse memory...), executed on a worker thread that owns an OpenGL 4.5 core context (EGL surfaceless / hidden WGL window, loaded at run time). Command buffers are recorded host-side and played back at `nvnQueueSubmitCommands`; vertex, index and uniform data are read from guest memory at draw time, textures are host objects (only *packaged* textures are de-swizzled from guest memory, once). Shaders are Maxwell SASS translated to GLSL (`runtime/nvn/shader/`): the vertex/fragment subset the shipped shaders use, with unsupported opcodes aborting with name and shader hash. Frames reach the front end as RGBA8 through `nxrt::nvn::Presenter`; `nx-run ... --screenshot <sec> <file.png> [--log-nvn]` writes the first frame presented after `<sec>` seconds. Performance: all fixed-function state is re-applied per draw and presentation is a GL read-back (see `docs/NVN.md`). Tests: `nvn_gl_test`, `nvn_shader_test`, `nvn_table_test` (GPU tests skip with exit code 77 without OpenGL 4.5; ctest runs them on llvmpipe).

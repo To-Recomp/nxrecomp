@@ -19,8 +19,9 @@ struct Fix {
     ProcessConfig cfg;
     std::unique_ptr<Process> p;
     KThread* tmain = nullptr;    // kernel-side identity of the test's own thread (never started)
-    Fix() {
+    explicit Fix(double time_scale = 1.0) {
         cfg.name = "test";
+        cfg.time_scale = time_scale;
         p = std::make_unique<Process>(cfg);
         std::string e;
         if (!p->init_memory(e)) { std::fprintf(stderr, "init_memory: %s\n", e.c_str()); std::exit(2); }

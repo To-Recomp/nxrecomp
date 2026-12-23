@@ -1069,12 +1069,16 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
     const FormatInfo& fi = format_info(t.d.format);
     if (!(fi.kind == Kind::UNorm) || fi.compressed || fi.bytes < 4) die("presented texture has format %s; only 8-bit RGBA/BGRA window textures are supported", fi.name);
     finish_gl("present");
-    std::vector<uint8_t> px(uint64_t(t.d.width) * uint64_t(t.d.height) * 4);
-    gl_.glGetTextureImage(id, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
-    check_gl("present readback");
+    // Without a presenter that wants this frame (headless, or --no-present between screenshots) the pixels are never read back.
+    const bool wanted = nvn_.cfg.presenter && nvn_.cfg.presenter->wants(frames_.load());
+    std::vector<uint8_t> px(wanted ? uint64_t(t.d.width) * uint64_t(t.d.height) * 4 : 0);
+    if (wanted) {
+        gl_.glGetTextureImage(id, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
+        check_gl("present readback");
+    }
     // Window y = 0 is memory row 0. With an upper-left origin that is the top of the picture; with the (default) lower-left origin
     // row 0 is the bottom, so the rows are reversed for display (see docs/NVN.md).
-    if (nvn_.device && nvn_.device->window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) {
+    if (wanted && nvn_.device && nvn_.device->window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) {
         size_t row = size_t(t.d.width) * 4;
         std::vector<uint8_t> tmp(row);
         for (size_t a = 0, b = size_t(t.d.height) - 1; a < b; a++, b--) { std::memcpy(tmp.data(), &px[a * row], row); std::memcpy(&px[a * row], &px[b * row], row); std::memcpy(&px[b * row], tmp.data(), row); }
@@ -1084,10 +1088,11 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
     if (interval > 0) {                                           // interval 0 presents immediately
         auto now = std::chrono::steady_clock::now();
         if (next_present_ > now) std::this_thread::sleep_until(next_present_);
-        next_present_ = std::max(next_present_, now) + std::chrono::microseconds(16667) * interval;
+        next_present_ = std::max(next_present_, now) + std::chrono::nanoseconds(int64_t(16667000.0 / nvn_.cfg.time_scale)) * interval;
     }
-    if (nvn_.cfg.presenter) nvn_.cfg.presenter->present(f);
-    frames_++;
+    if (wanted) nvn_.cfg.presenter->present(f);
+    const uint64_t shown = frames_.fetch_add(1);
+    if (nvn_.cfg.on_frame) nvn_.cfg.on_frame(shown);
     if (dbg_.stats) {                                                    // NXRT_NVN_STATS=1: one line every 30 s
         auto tnow = std::chrono::steady_clock::now();
         if (tnow - stats_t_ >= std::chrono::seconds(30)) {

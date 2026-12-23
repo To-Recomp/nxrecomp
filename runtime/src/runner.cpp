@@ -35,7 +35,12 @@ const char* runner_usage() {
            "  --verify-romfs-reads <n>  compare n sampled romfs reads with the host files, abort on mismatch\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
            "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
-           "  --log-nvn        trace the NVN loader and device calls\n";
+           "  --log-nvn        trace the NVN loader and device calls\n"
+           "Test tools (to reach a game state quickly; results obtained with them must say so):\n"
+           "  --time-scale <n> run the guest clock, every wait, vsync, audio and present cadence n times faster (headless only; the game still needs the CPU)\n"
+           "  --no-present     read frames back from the GPU only for screenshots (no window)\n"
+           "  --pad-clock frames  --press/--stick/--screenshot/--poke times are presented-frame numbers (default: seconds of guest time)\n"
+           "  --poke <hexaddr>[/size] <value> <frame>  write the value (size 1, 2, 4 (default) or 8 bytes; decimal or 0x hex) into guest memory once <frame> frames have been presented\n";
 }
 
 static bool button_bit(const std::string& n, uint64_t& bit) {
@@ -66,6 +71,28 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--watchdog") { std::string v; if (!val(v)) return false; o.cfg.watchdog_seconds = std::atoi(v.c_str()); }
         else if (a == "--screenshot") { std::string sec; if (!val(sec) || !val(o.cfg.screenshot_file)) return false; o.cfg.screenshot_sec = std::atof(sec.c_str()); if (o.cfg.screenshot_sec <= 0) o.cfg.screenshot_sec = 0.001; }
         else if (a == "--log-nvn") o.cfg.log_nvn = true;
+        else if (a == "--time-scale") {
+            std::string v; if (!val(v)) return false;
+            o.cfg.time_scale = std::atof(v.c_str());
+            if (!(o.cfg.time_scale >= 0.1 && o.cfg.time_scale <= 100)) { err = "--time-scale needs a number between 0.1 and 100"; return false; }
+        }
+        else if (a == "--no-present") o.cfg.no_present = true;
+        else if (a == "--pad-clock") {
+            std::string v; if (!val(v)) return false;
+            if (v == "frames") o.cfg.pad_clock_frames = true; else if (v == "time") o.cfg.pad_clock_frames = false;
+            else { err = "--pad-clock needs frames or time"; return false; }
+        }
+        else if (a == "--poke") {
+            if (i + 3 >= argc) { err = "--poke needs ADDR[/SIZE] VALUE FRAME"; return false; }
+            ProcessConfig::Poke pk{}; pk.size = 4;
+            std::string ad = argv[++i]; auto sl = ad.find('/');
+            if (sl != std::string::npos) { pk.size = uint32_t(std::atoi(ad.c_str() + sl + 1)); ad.resize(sl); }
+            if (pk.size != 1 && pk.size != 2 && pk.size != 4 && pk.size != 8) { err = "--poke size must be 1, 2, 4 or 8"; return false; }
+            pk.addr = std::strtoull(ad.c_str(), nullptr, 16);
+            pk.value = std::strtoull(argv[++i], nullptr, 0);
+            pk.at_frame = std::strtoull(argv[++i], nullptr, 0);
+            o.cfg.pokes.push_back(pk);
+        }
         else if (a == "--dump-threads") { std::string v; if (!val(v)) return false; o.cfg.dump_seconds = std::atoi(v.c_str()); }
         else if (a == "--peek") { std::string v; if (!val(v)) return false; o.cfg.peek.push_back(std::strtoull(v.c_str(), nullptr, 16)); }
         else if (a == "--press") {
@@ -158,6 +185,7 @@ void install_crash_handler(Process* p) {
 
 int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
     ProcessConfig cfg = cfg_in;
+    if (cfg.time_scale != 1.0 && !cfg.headless) { std::fprintf(stderr, "nx-run: --time-scale needs --headless (a real audio device cannot run faster)\n"); return 2; }
     Process p(cfg);
     std::string err;
     if (!p.load(prog, err)) { std::fprintf(stderr, "[nxrt] cannot load the program: %s\n", err.c_str()); return 2; }
@@ -168,8 +196,20 @@ int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
         for (uint32_t i = 0; i < prog.n_exports; i++) if (std::strcmp(prog.exports[i].name, "nvnBootstrapLoader") == 0) has_nvn = true;
         if (has_nvn) {
             nvn::Config nc;
-            if (!p.cfg.headless) nc.presenter = nvn::make_window_presenter([&p] { p.request_exit(0); });
+            if (!p.cfg.headless && !p.cfg.no_present) nc.presenter = nvn::make_window_presenter([&p] { p.request_exit(0); });
             nc.screenshot_after = p.cfg.screenshot_sec; nc.screenshot_file = p.cfg.screenshot_file; nc.log = p.cfg.log_nvn;
+            nc.time_scale = p.cfg.time_scale; nc.screenshot_by_frame = p.cfg.pad_clock_frames;
+            auto pending = std::make_shared<std::vector<ProcessConfig::Poke>>(p.cfg.pokes);
+            nc.on_frame = [&p, pending](uint64_t n) {
+                p.frames.store(n + 1);
+                for (auto it = pending->begin(); it != pending->end();) {
+                    if (n + 1 < it->at_frame) { ++it; continue; }
+                    if (!p.mem.is_mapped(it->addr, it->size)) p.fatal("--poke 0x%llx/%u: the address is not mapped", (unsigned long long)it->addr, it->size);
+                    std::memcpy(p.mem.host(it->addr), &it->value, it->size);     // little-endian host, like the guest
+                    p.log("poke", "wrote 0x%llx (%u bytes) to 0x%llx at frame %llu", (unsigned long long)it->value, it->size, (unsigned long long)it->addr, (unsigned long long)(n + 1));
+                    it = pending->erase(it);
+                }
+            };
             if (!nvn::install(p, prog, std::move(nc), err)) { std::fprintf(stderr, "[nxrt] cannot install the NVN back end: %s\n", err.c_str()); return 2; }
         }
     }

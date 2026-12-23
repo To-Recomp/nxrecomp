@@ -24,6 +24,8 @@ class Presenter {
 public:
     virtual ~Presenter() = default;
     virtual void present(const Frame& f) = 0;
+    // Whether frame `number` is wanted at all; when no presenter wants it the pixels are not even read back from the GPU.
+    virtual bool wants(uint64_t number) { (void)number; return true; }
 };
 
 // A window (SDL2, own thread) showing the presented frames; `on_close` runs when the user closes it. Null when the run-time was built without SDL.
@@ -57,6 +59,10 @@ struct Config {
     double screenshot_after = 0;
     std::string screenshot_file;
     bool log = false;                          // trace every NVN call that is not a plain getter/setter
+    // Test accelerators (nx-run --time-scale / --no-present / --pad-clock frames / --poke).
+    double time_scale = 1.0;                   // present pacing runs this many times faster
+    bool screenshot_by_frame = false;          // screenshot_after is a frame number (and periodic ones are numbered by frame), not seconds
+    std::function<void(uint64_t)> on_frame;    // called on the GPU thread after frame `n` (0-based) was presented or skipped
 };
 
 // Registers the NVN host functions with `p` and overrides the guest's `nvnBootstrapLoader` export. Call before the process runs.

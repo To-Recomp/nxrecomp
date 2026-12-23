@@ -48,7 +48,7 @@ public:
 };
 
 // Backend that talks to nothing: no pad, audio is pulled at the stream's rate by a timer thread and dropped.
-std::unique_ptr<HostBackend> make_null_backend();
+std::unique_ptr<HostBackend> make_null_backend(double time_scale = 1.0);   // time_scale: the audio clock runs that many times faster
 // SDL2 backend; returns null when the library was built without SDL.
 std::unique_ptr<HostBackend> make_sdl_backend();
 
