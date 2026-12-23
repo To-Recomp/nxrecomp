@@ -573,14 +573,14 @@ void Gpu::apply_fixed_state() {
     for (int i = 0; i < nvp; i++) {
         float x = s.vp[i][0], y = s.vp[i][1], w = s.vp[i][2], h = s.vp[i][3];
         if (!s.vp_set) { x = 0; y = 0; w = float(s.fbo_w); h = float(s.fbo_h); }
-        vp[i * 4] = x; vp[i * 4 + 1] = y; vp[i * 4 + 2] = w; vp[i * 4 + 3] = h;
+        vp[i * 4] = x; vp[i * 4 + 1] = y; vp[i * 4 + 2] = std::max(w, 0.0f); vp[i * 4 + 3] = std::max(h, 0.0f);
         dr[i * 2] = s.dr[i][0]; dr[i * 2 + 1] = s.dr[i][1];
     }
     gl_.glViewportArrayv(0, nvp, vp); gl_.glDepthRangeArrayv(0, nvp, dr);
     if (s.sc_set) {
         int sc[16 * 4];
         for (int i = 0; i < nvp; i++) {
-            int x = s.sc[i][0], y = s.sc[i][1], w = s.sc[i][2], h = s.sc[i][3];
+            int x = s.sc[i][0], y = s.sc[i][1], w = std::max(s.sc[i][2], 0), h = std::max(s.sc[i][3], 0);        // a negative size is an empty rectangle on the hardware, an error in GL
             sc[i * 4] = x; sc[i * 4 + 1] = y; sc[i * 4 + 2] = w; sc[i * 4 + 3] = h;
             gl_.glEnablei(GL_SCISSOR_TEST, GLuint(i));
         }
