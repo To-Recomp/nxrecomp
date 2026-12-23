@@ -8,6 +8,9 @@
 // number, u64 buttons, s32 lx, ly, rx, ry, u32 attributes, u32 reserved} (0x30 bytes). A write advances the tail
 // by one (mod 17) and the count saturates at 16, as in Ryujinx's RingLifo. Not written (zero, unverified): colours,
 // device type, system properties, battery, six-axis lifos.
+//
+// SDK 18 reads the joy hold type from shared memory (nn::hid::GetNpadJoyHoldType aborts with result 0x58cca without it): a record at 0x3E200
+// {u32 hold type @8, u8 valid = 1 @0xC}, kept in step with SetNpadJoyHoldType. Layout read from the SDK's accessor; not verified on a console.
 #include "nxrt/service_list.hpp"
 #include <chrono>
 
@@ -15,6 +18,7 @@ namespace nxrt {
 
 namespace {
 
+constexpr uint64_t kJoyHoldRecord = 0x3E200;
 constexpr uint64_t kShmSize = 0x40000, kNpadBase = 0x9A00, kNpadStride = 0x5000, kLifoSize = 0x350;
 constexpr uint64_t kLifoOffset[] = {0x28 /*FullKey*/, 0x378 /*Handheld*/, 0x6C8 /*JoyDual*/, 0xA18 /*JoyLeft*/, 0xD68 /*JoyRight*/};
 enum : uint32_t { STYLE_FullKey = 1, STYLE_Handheld = 2, STYLE_JoyDual = 4, STYLE_JoyLeft = 8, STYLE_JoyRight = 16 };
@@ -24,9 +28,16 @@ struct HidState {
     explicit HidState(Process& p) : proc(p), shm(std::make_shared<KSharedMemory>(p, kShmSize)) {
         input = p.host ? p.host->make_input() : nullptr;
         style_event = p.new_event();
+        set_hold_record(0);
         th = std::thread([this] { run(); });
     }
     ~HidState() { stop = true; if (th.joinable()) th.join(); }
+    void set_hold_record(uint64_t type) {
+        uint8_t r[0x10] = {};
+        uint32_t t = uint32_t(type);
+        std::memcpy(r + 8, &t, 4); r[0xC] = 1;
+        shm->write(kJoyHoldRecord, r, sizeof r);
+    }
     void run() {
         auto next = std::chrono::steady_clock::now();
         while (!stop) {
@@ -66,7 +77,10 @@ struct HidState {
         if (count_ < 16) count_++;
         sampling_++;
         uint8_t e[0x30] = {};
-        std::memcpy(e, &sampling_, 8); std::memcpy(e + 8, &sampling_, 8);
+        // The first word is the entry's atomic counter: a reader retries while it is odd (a writer is inside the entry) or changes under it, so a finished
+        // entry carries an even value (SDK 18 spins forever on an odd one); the second word is the state's own sampling number, consecutive entry to entry.
+        uint64_t seq = sampling_ * 2;
+        std::memcpy(e, &seq, 8); std::memcpy(e + 8, &sampling_, 8);
         std::memcpy(e + 16, &pad.buttons, 8);
         std::memcpy(e + 24, &pad.lx, 4); std::memcpy(e + 28, &pad.ly, 4); std::memcpy(e + 32, &pad.rx, 4); std::memcpy(e + 36, &pad.ry, 4);
         std::memcpy(e + 40, &attrs, 4);
@@ -175,7 +189,7 @@ public:
     Result AcquireStyleEvent(IpcCall& c) { c.pop<uint32_t>(); c.pop<uint64_t>(); c.pop<uint64_t>(); c.out_copy_handle(proc.add_handle(st.style_event)); return 0; }
     Result Dispose(IpcCall& c) { c.pop<uint32_t>(); c.pop<uint64_t>(); return 0; }
     Result GetLed(IpcCall& c) { c.pop<uint32_t>(); c.push<uint64_t>(1); return 0; }     // player 1 LED pattern
-    Result SetHold(IpcCall& c) { c.pop<uint64_t>(); st.hold_type = c.pop<uint64_t>(); return 0; }
+    Result SetHold(IpcCall& c) { c.pop<uint64_t>(); st.hold_type = c.pop<uint64_t>(); st.set_hold_record(st.hold_type); return 0; }
     Result GetHold(IpcCall& c) { c.pop<uint64_t>(); c.push<uint64_t>(st.hold_type); return 0; }
     Result IdAruid(IpcCall& c) { c.pop<uint32_t>(); c.pop<uint64_t>(); return 0; }
     Result IdAruidType(IpcCall& c) { c.pop<uint32_t>(); c.pop<uint64_t>(); c.pop<uint64_t>(); return 0; }

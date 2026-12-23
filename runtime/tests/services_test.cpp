@@ -245,10 +245,10 @@ void test_hid() {
     int32_t lx, ry; shm->read(e + 24, &lx, 4); shm->read(e + 36, &ry, 4);
     CHECK_EQ(lx, 12345); CHECK_EQ(ry, -777);
     uint32_t attr; shm->read(e + 40, &attr, 4); CHECK_EQ(attr, 3u);   // connected | wired
-    CHECK_EQ(rd64(e), rd64(e + 8));                                  // both sampling numbers agree
+    CHECK_EQ(rd64(e), 2 * rd64(e + 8));                              // the entry's atomic counter is even (readers retry on odd) and tracks the state's sampling number
     // the sampling number grows by one per entry: the previous slot holds number-1
     uint64_t prev = entries + ((tail + 16) % 17) * 0x30;
-    CHECK_EQ(rd64(prev) + 1, rd64(e));
+    CHECK_EQ(rd64(prev + 8) + 1, rd64(e + 8));
     // ring behaviour: after enough updates the count stays 16 and the tail wraps modulo 17
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK_EQ(rd64(lifo + 24), 16ull);
