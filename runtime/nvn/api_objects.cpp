@@ -352,8 +352,10 @@ void register_textures(FnTable& t) {
         for (int i = 0; i < count; i++) {
             ShaderSource src; src.data = *gp<uint64_t>(c, c.x[2] + 16u * uint64_t(i)); src.control = *gp<uint64_t>(c, c.x[2] + 16u * uint64_t(i) + 8);
             StageGlsl g; std::string err;
-            if (!n.cfg.shader_compiler(c.mem, src, g, err))
+            if (!n.cfg.shader_compiler(c.mem, src, g, err)) {
+                if (std::getenv("NXRT_NVN_SHADER_DUMP")) { std::fprintf(stderr, "[nvn] cannot translate shader: %s\n", err.c_str()); continue; }   // corpus collection: keep going
                 nvn_fatal(c, "nvnProgramSetShaders: cannot translate shader %d (data 0x%llx, control 0x%llx): %s", i, (unsigned long long)src.data, (unsigned long long)src.control, err.c_str());
+            }
             p->glsl.push_back(std::move(g));
         }
         c.x[0] = 1; });
