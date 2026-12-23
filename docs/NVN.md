@@ -74,15 +74,38 @@ engineered from the shipped shaders, see `runtime/nvn/shader/translate.cpp`):
 * Constant banks: `c[0]` driver (not used by the shipped shaders, abort if read), `c[1]` shader constants (read from the GPU code at `ctl[0x700]`), `c[2]` the per-stage
   texture-handle table (texture binding *i* at byte `0x20 + 8*i`, separate-sampler binding *j* at `0x420 + 8*j`; a handle is `Rt | Rs` where `Rt` = word of the texture table,
   `Rs` = word of the sampler table), `c[3+k]` uniform buffer *k* of the stage.
-* Translation: `shader/translate.cpp` decodes with the Maxwell encoding table (`opcodes.inc`) and emits GLSL 4.5 separable programs: registers are `uint` globals, predicates `bool`,
-  attributes `a_n`/`o_n`/`i_n` at the NVN locations, uniform blocks at binding `stage*16 + index`, `sampler2D tex<k>` at unit `stage*16 + k` (the draw resolves the handle tables
-  to texture/sampler pool entries). Implemented: ALD/AST (generic attributes, position, point size), IPA (perspective correction through `gl_FragCoord.w`, flat, no-perspective,
-  saturate, multiply), FMUL/FADD/FFMA (R/C/I/32I forms, scale, neg, abs, saturate), MOV/MOV32I, MUFU (cos sin ex2 lg2 rcp rsq sqrt), RRO, FMNMX, FSETP, PSETP, SEL, LOP, F2F (rounding),
-  S2R (Y direction), KIL, EXIT, SHFL.BFLY (quad neighbours) and FSWZADD (derivatives), TEX with a bindless handle (2D; implicit LOD, LOD zero/level/bias),
-  forward SSY/SYNC regions (divergence emulated with skip flags), fixed-function alpha test on target 0, fragment depth output. Everything else aborts with the opcode form
-  and a hash of the shader. Not implemented: branches/loops, integer ALU beyond LOP, other texture ops (TEXS, TLD4, TXQ...), geometry/tessellation/compute stages,
-  vertex attributes with integer formats, instance/vertex id.
-* All 274 + 134 programs of the game's shader libraries translate and compile as GLSL (checked with a local script against the real files; the files are not part of the repository).
+* Translation (`shader/translate.cpp`, one file; encodings in `shader/opcodes.inc`): (1) every instruction reachable from the entry is decoded (the table of Maxwell encodings
+  picks the most specific match; unreachable padding after the final `EXIT` is never decoded); (2) the code is split into basic blocks at branch / SSY / PBK / PCNT targets and
+  after predicated control transfers; (3) the SSY/PBK/PCNT stacks are resolved *statically*: `SYNC`, `BRK` and `CONT` become plain jumps to the address on top of their stack,
+  and arriving at an address that sits on top of a stack pops it (reconvergence by fall-through). The same address reached with different stacks aborts the translation. Each GLSL
+  invocation is a scalar thread, so per-thread this is exact; warp-level reconvergence (quad derivatives after divergent code, `SHFL`) is only as good as GLSL's own rules;
+  (4) a dataflow over the blocks tracks what must be known at translation time: texture handles assembled from the c[2] table (`MOV R, c[2][..]`, `LOP.OR R, R, c[2][..]`,
+  register copies) and small constants (`MOV32I`, `MOV imm`; used for texture offsets). Values that merge to different handles at a join abort at the fetch; (5) GLSL is emitted:
+  straight-line code when nothing jumps (predicated `EXIT`/`KIL` stay `if (P) {...}`), otherwise
+  `uint pc = <entry>; while (true) { switch (pc) { case 0x..u: ... default: return; } }` with one `case` per block (fall-through between blocks, `pc = T; continue;` for taken
+  branches). Registers are `uint` globals, predicates `bool`, the carry flag `CC_C` is a `uint`, spill space `uint lmem[]`. Attributes are `a_n`/`o_n`/`i_n` at the NVN
+  locations, uniform blocks at binding `stage*16 + index`, samplers `tex<k>` (the GLSL type follows how the shader samples the handle) at unit `stage*16 + k`. Compute shaders
+  (no SPH: `ctl[0x708] == 0`, code from the start of the blob, local size `ctl[0x748..0x750]`, both inferred from one shader) are translated for inspection only (the run-time has no
+  dispatch); their image bindings are `c[2]` slot minus 32 (inferred).
+  Implemented: ALD/AST (generic attributes, position, point size, layer, viewport), IPA, float ALU (FMUL/FADD/FFMA all forms, FMNMX, FSET, FSETP, FCMP, MUFU, RRO), integer ALU
+  (IADD/IADD32I with `.X/.CC` carry, IADD3 without carry chaining, ISCADD(32I), IMAD/IMUL(32I) including the high word, XMAD (all modes: `.PSL .MRG .CLO/.CHI/.CSFU/.CBCC`, `.H1`),
+  SHL/SHR, SHF (32/64-bit funnel), LOP/LOP32I/LOP3, BFE, BFI, POPC, FLO, PRMT (default, RC8), LEA/LEA.HI, IMNMX, ISETP/ISET/ICMP), MOV/MOV32I/SEL/PSETP/PSET, conversions F2F (f32/f16,
+  rounding) F2I I2F I2I (8/16/32 bit, saturation, byte/half select), packed fp16 HADD2/HMUL2/HFMA2 (register and constant forms), LDC (static, and indexed on uniform buffers),
+  LDL/STL, S2R (Y direction, thread kill, compute ids), SHFL.BFLY (quad neighbours) and FSWZADD, KIL, EXIT, BRA, SSY/SYNC, PBK/BRK, PCNT/CONT, MEMBAR, DEPBAR/NOP, texture fetches:
+  TEX (1D/2D/3D/cube, array, implicit LOD / bias / level / zero, constant offsets, depth compare), TLD (including multisample and LOD), TLD4 (component, constant offset,
+  depth reference), TXQ dimensions (including images), each with a bindless register handle or an immediate `c[2]` word, and SUST.P for compute. The register layout of the texture
+  instructions follows the hardware: `Ra` = [array layer,] coordinates; `Rb` = [bindless handle,] [sample index,] [lod / bias,] [packed 4-bit offsets,] [depth reference];
+  TXQ.B takes the handle from `Ra` and the mip level from `Ra+1`. Fixed-function alpha test on target 0 and the fragment depth output as before.
+  Not implemented (abort naming the opcode form and the shader hash): BRX/JMX (jump tables), CAL/RET/PRET (subroutines), the short texture forms TEXS/TLDS/TLD4S (not emitted by GLSLC in
+  the corpus), TLD4 PTP offsets, TXQ queries other than dimensions, SULD and SUST.D, double precision, atomics, global/generic loads and stores, shared memory and barriers, vote and
+  non-quad shuffles, `IADD3` with carry chaining, `ISETP.X`, `P2R/R2P/CSET`, `VADD/VMAD`-family video instructions, fp16 immediate forms, clip distances, geometry/tessellation stages,
+  vertex attributes with integer formats. Texture samplers are always float samplers (integer textures would need `isampler*`), images are `writeonly` float images.
+  CC flags other than the carry are not modelled. Everything marked *inferred* above comes from reading one or a handful of shaders; the instruction semantics come from the public
+  Maxwell tables (envytools, nouveau's gm107 encoder, Ryujinx) and are exercised by `nvn_shader_test` against hand-computed results, not against hardware.
+* Corpus tooling: `NXRT_NVN_SHADER_DUMP=<dir>` makes the run-time write every shader it translates as `<hash>.data` (the GPU code blob) and `<hash>.ctl` (control section) and
+  turns translation failures into warnings. `nx-shader` (CMake target in `runtime/nvn`, source `tools/nx_shader.cpp`) runs the translator on such files or directories:
+  `nx-shader [--validate] [-q] [-o outdir] <hash.data | dir>...` prints the GLSL (or the error), `--validate` pipes each result through `glslangValidator`, `--sass` lists the
+  decoded instruction forms. The hash is a FNV-1a of the code words up to the last decoded instruction.
 
 `Config::shader_compiler` replaces the translator (tests inject GLSL).
 
@@ -96,8 +119,10 @@ fixed-function state and persistently mapped upload buffers.
 ## Tests
 
 `nvn_gl_test` (loader, device info, builders, clear/scissor/blend/indexed draw/texture sampling/present, packaged texture, block-linear layout), `nvn_shader_test`
-(hand-assembled SASS through the whole path: interpolated colour, constant buffers and shader constants, alpha test, texture fetch through the handle table, translator errors) and
-`nvn_table_test`. GPU tests print `SKIP` and exit 77 when no OpenGL 4.5 context can be created; CTest sets `LIBGL_ALWAYS_SOFTWARE=1` so Mesa uses llvmpipe.
+(hand-assembled SASS through the whole path: interpolated colour, constant buffers and shader constants, alpha test, texture fetch / texel fetch / size query through the handle table,
+if/else, loops with break and continue, predicated exit, a 32-bit multiply from XMAD with LOP3/BFE/SHF/POPC and a local-memory spill, all executed with hand-computed results; the translator
+is also run without a GPU on one synthetic shader per instruction family and texture kind, validated with `glslangValidator` when it is installed; translator errors) and
+`nvn_table_test`. GPU tests print `SKIP` and exit 77 when no OpenGL 4.5 context can be created (`nvn_shader_test` still runs its translator-only part first and then exits 0); CTest sets `LIBGL_ALWAYS_SOFTWARE=1` so Mesa uses llvmpipe.
 
 ## Debugging aids (environment variables of the GPU worker)
 
@@ -107,6 +132,7 @@ fixed-function state and persistently mapped upload buffers.
 | `NXRT_NVN_TRACE_AFTER=<s>` / `NXRT_NVN_TRACE_FRAME=<n>` | trace the first frame after `s` seconds since device creation / presented frame `n` only |
 | `NXRT_NVN_SKIP_DRAW=<i>` / `NXRT_NVN_ONLY_DRAW=<i>` | skip draw `i` / keep only draw `i` of the traced frame |
 | `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
+| `NXRT_NVN_SHADER_DUMP=<dir>` | write every translated shader as `<hash>.data` + `<hash>.ctl` (inputs of `nx-shader`); translation failures become warnings instead of aborting |
 | `--log-nvn` | calls (sync, submit, present, window origin), texture creation, guest-storage texture uploads, per-list and per-draw counts |
 
 Resolved (classroom scene): the "two families need opposite windings" symptom was not winding. The viewport depth range defaulted to {0, 0}, so a game that
