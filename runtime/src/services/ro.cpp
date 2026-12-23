@@ -1,6 +1,6 @@
 // ldr:ro: the loader nn::ro talks to. LoadNro maps a plugin (NRO) that the game read into memory, relocates it and returns its address; the plugin's
 // code is the translation that was generated for it at that very address (nx-gen --nro), so the loader only accepts the NRO the program was
-// generated from (matched by build id) and places it at the base the translation expects.
+// generated from (matched by build id) and places it at the base the translation expects. Relocation is the client library's job.
 #include "nxrt/service_list.hpp"
 #include "nxrt/rt.hpp"
 #include <cinttypes>
@@ -10,8 +10,6 @@
 namespace nxrt {
 
 namespace {
-
-enum : int64_t { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8, DT_JMPREL = 23, DT_RELRSZ = 35, DT_RELR = 36 };
 
 uint64_t rd64(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
 uint32_t rd32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
@@ -84,7 +82,7 @@ public:
         if (loaded_.count(base)) { proc.log("ro", "LoadNro: already loaded"); return 0xA80; }
         // map text RX, rodata R, data RW and the bss behind it, copying the image the game provided
         struct S { uint32_t off, size, type, perm; uint64_t extra; };
-        const S segs[3] = {{seg[0][0], seg[0][1], MT_CodeStatic, MP_RX, 0}, {seg[1][0], seg[1][1], MT_CodeStatic, MP_R, 0}, {seg[2][0], seg[2][1], MT_CodeMutable, MP_RW, std::max<uint64_t>(hdr_bss, bss_size)}};
+        const S segs[3] = {{seg[0][0], seg[0][1], MT_ModCodeStatic, MP_RX, 0}, {seg[1][0], seg[1][1], MT_ModCodeStatic, MP_R, 0}, {seg[2][0], seg[2][1], MT_ModCodeMutable, MP_RW, std::max<uint64_t>(hdr_bss, bss_size)}};
         for (const S& s : segs) {
             const uint64_t sz = (uint64_t(s.size) + s.extra + 0xfff) & ~uint64_t(0xfff);
             if (!sz) continue;
@@ -94,77 +92,16 @@ public:
             r = proc.mem.retype(base + s.off, sz, s.type, s.perm);
             if (r) proc.fatal("ldr:ro LoadNro: cannot set the permissions of the plugin (result 0x%x)", r);
         }
-        relocate(base, image_end);
+        // No relocation here: the nn::ro client library (inside the game) applies the dynamic relocations, as it does on the console.
+        proc.log("ro", "plugin mapped at 0x%" PRIx64 " (%" PRIu64 " bytes of image)", base, image_end);
         loaded_.insert(base);
         c.push<uint64_t>(base);
         return 0;
     }
 
 private:
-    // Applies the dynamic relocations the way the ro module does: RELATIVE against the load address, symbols against the exports of the
-    // process's modules (a symbol nobody exports is logged and left 0).
-    void relocate(uint64_t base, uint64_t image_size) {
-        uint8_t* m = proc.mem.host(base);
-        const uint32_t mod0 = rd32(m + 4);
-        if (std::memcmp(m + mod0, "MOD0", 4) != 0) proc.fatal("ldr:ro: plugin without a MOD0 header");
-        const int32_t dyn_off = int32_t(rd32(m + mod0 + 4));
-        uint64_t tags[64] = {};
-        bool have[64] = {};
-        for (uint64_t o = mod0 + dyn_off; o + 16 <= image_size; o += 16) {
-            const int64_t tag = int64_t(rd64(m + o));
-            if (tag == DT_NULL) break;
-            if (tag >= 0 && tag < 64 && !have[tag]) { tags[tag] = rd64(m + o + 8); have[tag] = true; }
-        }
-        const uint64_t symtab = tags[DT_SYMTAB], strtab = tags[DT_STRTAB];
-        if (!have[DT_SYMTAB] || !have[DT_STRTAB]) proc.fatal("ldr:ro: plugin without a dynamic symbol table");
-        if (exports_.empty()) {
-            const GeneratedProgram* prog = proc.program();
-            for (uint32_t i = 0; i < prog->n_exports; i++) {
-                const char* nm = prog->exports[i].name;
-                if (std::strncmp(nm, "__init_", 7) == 0) continue;
-                exports_.emplace(nm, prog->exports[i].addr);
-            }
-        }
-        unsigned missing = 0, applied = 0;
-        auto symbol = [&](uint32_t idx, uint64_t& value) {
-            const uint8_t* s = m + symtab + 24ull * idx;
-            const uint16_t shndx = uint16_t(s[6] | (s[7] << 8));
-            if (shndx != 0) { value = base + rd64(s + 8); return true; }
-            const char* name = reinterpret_cast<const char*>(m + strtab + rd32(s));
-            auto it = exports_.find(name);
-            if (it == exports_.end()) { if (missing++ < 20) proc.log("ro", "unresolved import %s", name); value = 0; return false; }
-            value = it->second;
-            return true;
-        };
-        auto rela = [&](uint64_t tab, uint64_t sz) {
-            for (uint64_t o = tab; o + 24 <= tab + sz; o += 24) {
-                const uint64_t off = rd64(m + o), info = rd64(m + o + 8);
-                const int64_t add = int64_t(rd64(m + o + 16));
-                const uint32_t type = uint32_t(info), sym = uint32_t(info >> 32);
-                uint64_t val = 0;
-                if (type == 1027) val = base + uint64_t(add);
-                else if (type == 257 || type == 1025 || type == 1026) { symbol(sym, val); if (type == 257) val += uint64_t(add); }
-                else continue;
-                std::memcpy(m + off, &val, 8);
-                applied++;
-            }
-        };
-        if (have[DT_RELA]) rela(tags[DT_RELA], tags[DT_RELASZ]);
-        if (have[DT_JMPREL]) rela(tags[DT_JMPREL], tags[DT_PLTRELSZ]);
-        if (have[DT_RELR]) {
-            uint64_t where = 0;
-            auto rel = [&](uint64_t off) { uint64_t v = base + rd64(m + off); std::memcpy(m + off, &v, 8); applied++; };
-            for (uint64_t o = tags[DT_RELR]; o + 8 <= tags[DT_RELR] + tags[DT_RELRSZ]; o += 8) {
-                const uint64_t e = rd64(m + o);
-                if ((e & 1) == 0) { rel(e); where = e + 8; }
-                else { for (unsigned b = 0; (e >> 1) >> b; ++b) if (((e >> 1) >> b) & 1) rel(where + 8ull * b); where += 8ull * 63; }
-            }
-        }
-        proc.log("ro", "plugin at 0x%" PRIx64 ": %u relocations, %u unresolved imports", base, applied, missing);
-    }
 
     bool initialized_ = false;
-    std::unordered_map<std::string, uint64_t> exports_;
     std::set<uint64_t> loaded_;
 };
 

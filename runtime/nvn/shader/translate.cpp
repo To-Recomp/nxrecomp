@@ -70,7 +70,7 @@ private:
     std::set<int> ins_, outs_, vs_ins_;        // generic attribute indices
     std::set<int> used_in_comps_;
     uint32_t ubo_words_[14] = {};
-    bool uses_quad_ = false, uses_fragw_ = false, alpha_test_ = false;
+    bool uses_quad_ = false, uses_fragw_ = false, alpha_test_ = false, uses_layer_ = false;
     struct Sym { int tex = -1, samp = -1; };
     Sym sym_[256];
     struct Tex { int idx, samp; };
@@ -347,6 +347,7 @@ void Translator::insn(uint64_t w, uint32_t pc) {
         for (uint32_t i = 0; i < n; i++) {
             int rdi = d + int(i); if (rdi >= RZ) break;
             uint32_t at = addr + i * 4;
+            if (at == 0x2f8 || at == 0x2fc) { set_u(w, rdi, at == 0x2f8 ? "uint(gl_InstanceID)" : "uint(gl_VertexID)"); continue; }   // system values
             if (at < 0x80 || at >= 0x280) fail("vertex attribute address 0x%x", at);
             int ai = int((at - 0x80) >> 4); vs_ins_.insert(ai);
             set_u(w, rdi, fmt("floatBitsToUint(a_%d[%d])", ai, int((at >> 2) & 3)));
@@ -361,10 +362,29 @@ void Translator::insn(uint64_t w, uint32_t pc) {
             if (at >= 0x70 && at <= 0x7c) line(guard(w) + fmt("gl_Position[%d] = ", int((at - 0x70) >> 2)) + v + ";");
             else if (at >= 0x80 && at < 0x280) { int ai = int((at - 0x80) >> 4); outs_.insert(ai); line(guard(w) + fmt("o_%d[%d] = ", ai, int((at >> 2) & 3)) + v + ";"); }
             else if (at == 0x6c) line(guard(w) + "gl_PointSize = " + v + ";");
+            else if (at == 0x64 || at == 0x68) { uses_layer_ = true; line(guard(w) + (at == 0x64 ? "gl_Layer = int(" : "gl_ViewportIndex = int(") + R(rs + int(i)) + ");"); }   // layer / viewport index (raw integer bits)
             else fail("output attribute address 0x%x", at);
         }
     } else if (name == "TexB") {
         emit_tex(w);
+    } else if (name == "TxqB") {   // texture query (bindless handle in c[2]): dimensions at a mip level
+        int rd_ = int(bits(w, 0, 8)), ra = int(bits(w, 8, 8)), rb = int(bits(w, 20, 8));
+        uint32_t mode = bits(w, 22, 6), mask = bits(w, 31, 4);
+        if (mode != 1) fail("TXQ query mode %u (only dimensions are implemented)", mode);
+        const Sym& h = sym_[rb];
+        if (rb == RZ || h.tex < 0) fail("TXQ handle register R%d does not come from the c[2] texture-handle table", rb);
+        int k = -1;
+        for (size_t i = 0; i < texs_.size(); i++) if (texs_[i].idx == h.tex && texs_[i].samp == h.samp) k = int(i);
+        if (k < 0) { texs_.push_back({h.tex, h.samp}); k = int(texs_.size()) - 1; }
+        if (k >= 16) fail("more than 16 textures in one shader stage");
+        const char* comp[4] = {"uint(sz_.x)", "uint(sz_.y)", "1u", "uint(textureQueryLevels(tex%d))"};
+        line(guard(w) + fmt("{ ivec2 sz_ = textureSize(tex%d, int(", k) + R(ra) + "));");
+        int dst = rd_;
+        for (int c = 0; c < 4; c++) if ((mask >> c) & 1) {
+            if (dst != RZ) { sym_[dst] = {}; line(guard(w) + R(dst) + " = " + (c == 3 ? fmt(comp[3], k) : std::string(comp[c])) + ";"); }
+            dst++;
+        }
+        line("}");
     } else if (name == "Kil") {
         line(guard(w) + "discard;");
     } else if (name == "Exit") {
@@ -416,6 +436,7 @@ void Translator::emit_exit_outputs() {
 
 std::string Translator::assemble() {
     std::string s = "#version 450\n";
+    if (uses_layer_) s += "#extension GL_ARB_shader_viewport_layer_array : require\n";
     bool fs = sph_.stage == 5;
     if (!fs) {
         s += "out gl_PerVertex { vec4 gl_Position; float gl_PointSize; };\n";

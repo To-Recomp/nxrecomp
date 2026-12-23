@@ -28,7 +28,7 @@ void put64(std::vector<uint8_t>& v, size_t o, uint64_t x) { std::memcpy(&v[o], &
 std::string u8name(const fs::path& p) { auto s = p.filename().u8string(); return std::string(s.begin(), s.end()); }
 int seek64(std::FILE* f, uint64_t off) {
 #if defined(_WIN32)
-    return _fseeki64(f, __int64(off), SEEK_SET);
+    return _fseeki64(f, static_cast<long long>(off), SEEK_SET);
 #else
     return fseeko(f, off_t(off), SEEK_SET);
 #endif

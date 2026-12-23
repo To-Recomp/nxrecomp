@@ -183,6 +183,7 @@ public:
         cmd(67, "SetGamePlayRecordingState", &IApplicationFunctions::Nop);
         cmd(90, "EnableApplicationCrashReport", &IApplicationFunctions::Nop);
         cmd(130, "GetGpuErrorDetectedSystemEvent", &IApplicationFunctions::GetGpuEvent);
+        cmd(210, "Unknown210", &IApplicationFunctions::GetGpuEvent);   // answers with an event handle; the name is not documented
     }
     Result Nop(IpcCall&) { return 0; }
     // Launch parameters of a title started from the home menu: kind 2 = the pre-selected user (magic, selected flag, uid);

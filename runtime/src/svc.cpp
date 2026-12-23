@@ -70,7 +70,10 @@ void Process::svc(KThread& t, uint32_t imm) {
     if (cfg.trace_svc)
         log("svc", "[%s] > %s(0x%02X) x0=0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64 " x3=0x%" PRIx64 " lr=0x%" PRIx64,
             t.name.c_str(), svc_name(imm), imm, t.ctx.x[0], t.ctx.x[1], t.ctx.x[2], t.ctx.x[3], t.ctx.x[30]);
-    do_svc_(t, imm);
+    {
+        ThreadPark::Scope in_runtime(t.park);
+        do_svc_(t, imm);
+    }
     if (cfg.trace_svc)
         log("svc", "[%s] < %s = 0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64, t.name.c_str(), svc_name(imm), t.ctx.x[0], t.ctx.x[1], t.ctx.x[2]);
 }
@@ -124,6 +127,7 @@ Result Process::get_info(KThread& t, uint32_t id0, uint32_t, uint64_t id1, uint6
     case 22: out = mem.mapped_bytes(); return 0;
     case 23: out = 1; return 0;
     case 24: { std::lock_guard<std::mutex> lk(lock); out = 0x200 - threads_.size(); return 0; }
+    case 28: out = 0; return 0;   // AliasRegionExtraSize (firmware 18+; SDK 18+ aborts when it is refused)
     case 0xF0000002: out = tick(); return 0;
     default: break;
     }
@@ -342,9 +346,11 @@ void Process::do_svc_(KThread& t, uint32_t imm) {
         ret(0); x[1] = imm == 0x30 ? lim : cur; return; }
     case 0x32: {
         auto th = thread_from_handle(t, w(0)); if (!th) { ret(rc::InvalidHandle); return; }
-        if (w(1) == 0) { ret(0); return; }
-        fatal("SetThreadActivity(pause) is not supported: the host threads cannot be suspended safely"); }
-    case 0x33: fatal("GetThreadContext3 is not implemented");
+        if (w(1) > 1) { ret(rc::InvalidEnumValue); return; }
+        ret(set_thread_activity(t, *th, w(1) == 1)); return; }
+    case 0x33: { // GetThreadContext3(x0 ThreadContext*, w1 thread)
+        auto th = thread_from_handle(t, w(1)); if (!th) { ret(rc::InvalidHandle); return; }
+        ret(get_thread_context(*th, x[0])); return; }
     case 0x34: ret(wait_for_address(t, x[0], w(1), int32_t(w(2)), int64_t(x[3]))); return;
     case 0x35: ret(signal_to_address(x[0], w(1), int32_t(w(2)), int32_t(w(3)))); return;
     case 0x36: ret(0); return;

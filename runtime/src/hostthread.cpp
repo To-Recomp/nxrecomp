@@ -7,6 +7,7 @@
 #include <process.h>
 #else
 #include <pthread.h>
+#include <csignal>
 #endif
 
 namespace nxrt {
@@ -65,6 +66,22 @@ void HostThread::detach() {
     pthread_detach(impl_->t);
 #endif
     done_ = true;
+}
+
+void HostThread::suspend() {
+#if defined(_WIN32)
+    if (impl_ && impl_->h) SuspendThread(impl_->h);
+#endif
+}
+void HostThread::resume() {
+#if defined(_WIN32)
+    if (impl_ && impl_->h) ResumeThread(impl_->h);
+#endif
+}
+void HostThread::interrupt() {
+#if !defined(_WIN32)
+    if (impl_) pthread_kill(impl_->t, SIGUSR2);
+#endif
 }
 
 HostThread::HostThread() = default;

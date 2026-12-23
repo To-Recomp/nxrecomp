@@ -149,8 +149,16 @@ public:
         cmd(203, "CreateActiveVibrationDeviceList", &IHidServer::CreateVibList);
         cmd(205, "IsVibrationPermitted", &IHidServer::VibPermitted);
         cmd(206, "SendVibrationValues", &IHidServer::SendVibValues);
+        cmd(1000, "SetNpadCommunicationMode", &IHidServer::Ignore);
+        cmd(1001, "GetNpadCommunicationMode", &IHidServer::CommMode);
+        cmd(1002, "SetTouchScreenConfiguration", &IHidServer::Ignore);
+        cmd(1003, "IsFirmwareUpdateNeededForNotification", &IHidServer::NoUpdate);
+        cmd(1004, "SetTouchScreenResolution", &IHidServer::Ignore);
     }
     HidState& st;
+    Result Ignore(IpcCall&) { return 0; }                                      // settings that only matter to a real touch/pad stack
+    Result CommMode(IpcCall& c) { c.push<uint32_t>(0); return 0; }
+    Result NoUpdate(IpcCall& c) { c.push<uint8_t>(0); return 0; }
     Result CreateAppletResource(IpcCall& c) { c.pop<uint64_t>(); c.out_object(std::make_shared<IAppletResource>(proc)); return 0; }
     Result Aruid(IpcCall& c) { c.pop<uint64_t>(); return 0; }
     Result SetStyle(IpcCall& c) { uint32_t s = c.pop<uint32_t>(); c.pop<uint64_t>(); st.style_set = s; proc.log("hid", "SetSupportedNpadStyleSet 0x%x", s); st.style_event->signal(); return 0; }

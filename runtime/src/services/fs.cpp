@@ -138,7 +138,7 @@ public:
 private:
     int seek(uint64_t off) {
 #if defined(_WIN32)
-        return _fseeki64(f_, __int64(off), SEEK_SET);
+        return _fseeki64(f_, static_cast<long long>(off), SEEK_SET);
 #else
         return fseeko(f_, off_t(off), SEEK_SET);
 #endif

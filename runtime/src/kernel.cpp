@@ -77,7 +77,9 @@ size_t HandleTable::count() const {
 }
 
 // ---- process ------------------------------------------------------------------------------------------------------------
-Process::Process(const ProcessConfig& c) : cfg(c), host(make_null_backend()), start_(std::chrono::steady_clock::now()) {}
+Process::Process(const ProcessConfig& c) : cfg(c), host(make_null_backend()), start_(std::chrono::steady_clock::now()) {
+    install_park_handler([]() -> ThreadPark* { return tl_thread ? &tl_thread->park : nullptr; });
+}
 
 Process::~Process() {
     if (watchdog_.joinable()) { request_exit(exit_code_); watchdog_.join(); }
@@ -213,7 +215,7 @@ void Process::call(Ctx& c, uint64_t target) {
     if (target >= layout::kHostFnBase && target < layout::kHostFnBase + uint64_t(layout::kHostFnMax) * layout::kHostFnStride) {
         uint64_t idx = (target - layout::kHostFnBase) / layout::kHostFnStride;
         GuestFn fn = host_fns_[idx].load();
-        if (fn && (target - layout::kHostFnBase) % layout::kHostFnStride == 0) { fn(c); return; }
+        if (fn && (target - layout::kHostFnBase) % layout::kHostFnStride == 0) { ThreadPark::Scope in_runtime(thread_of(c)->park); fn(c); return; }
     }
     fatal("indirect branch/call to unknown address 0x%" PRIx64 " (lr=0x%" PRIx64 "): outside translated code and host functions", target, c.x[30]);
 }
@@ -343,6 +345,7 @@ void Process::request_exit(int code) {
     if (!exited_) { exit_code_ = code; exited_ = true; }
     terminating_ = true;
     for (auto& t : threads_) {
+        t->park.release();   // a paused thread must be able to see the exit
         t->woken = true;
         t->cv.notify_all();
     }
@@ -570,6 +573,59 @@ Result Process::signal_to_address(uint64_t addr, uint32_t type, int32_t value, i
     size_t n = count <= 0 ? sel.size() : std::min<size_t>(sel.size(), size_t(count));
     for (size_t i = 0; i < n; i++) { erase_ptr(arb_waiters_, sel[i]); wake_one(sel[i], rc::Success); }
     return rc::Success;
+}
+
+} // namespace nxrt
+
+namespace nxrt {
+
+// ---- svcSetThreadActivity / svcGetThreadContext3 ----------------------------------------------------------------------------------------
+Result Process::set_thread_activity(KThread& self, KThread& target, bool pause) {
+    if (&self == &target) return rc::Busy;
+    if (!target.started || target.exited) return rc::InvalidState;
+    ThreadPark& pk = target.park;
+    if (!pause) {
+        if (!pk.requested.load()) return rc::InvalidState;
+#if defined(_WIN32)
+        if (pk.os_suspended) { pk.os_suspended = false; pk.requested.store(false); target.host.resume(); return 0; }
+#endif
+        pk.release();
+        return 0;
+    }
+    if (pk.requested.load()) return rc::InvalidState;
+    pk.requested.store(true);
+    if (pk.depth.load() > 0) return 0;   // inside the run-time: it parks when it leaves
+#if defined(_WIN32)
+    target.host.suspend();
+    if (pk.depth.load() > 0) { target.host.resume(); return 0; }   // it entered the run-time meanwhile: it may hold a host lock
+    pk.os_suspended = true;
+    return 0;
+#else
+    for (unsigned spin = 0;; spin++) {
+        if (pk.parked.load() || pk.depth.load() > 0 || target.exited) return 0;
+        if (spin % 256 == 0) target.host.interrupt();
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+#endif
+}
+
+// nn::svc::ThreadContext: r[29] fp lr sp pc, psr, pad, fpu[32] (128-bit), fpcr, fpsr, tpidr = 0x320 bytes.
+Result Process::get_thread_context(KThread& target, uint64_t out) {
+    if (!target.park.requested.load()) return rc::InvalidState;
+    if (!mem.is_accessible(out, 0x320, MP_RW)) return rc::InvalidPointer;
+    const Ctx& c = target.ctx;
+    uint8_t* p = mem.host(out);
+    std::memset(p, 0, 0x320);
+    auto put64 = [&](size_t o, uint64_t v) { std::memcpy(p + o, &v, 8); };
+    for (int i = 0; i < 29; i++) put64(size_t(i) * 8, c.x[i]);
+    put64(0xE8, c.x[29]); put64(0xF0, c.x[30]); put64(0xF8, c.sp);
+    put64(0x100, target.last_pc_hint);   // the exact pc is not tracked: the last supervisor call's return address stands in
+    uint32_t psr = (uint32_t(c.n) << 31) | (uint32_t(c.z) << 30) | (uint32_t(c.c) << 29) | (uint32_t(c.vf) << 28);
+    std::memcpy(p + 0x108, &psr, 4);
+    std::memcpy(p + 0x110, c.v, sizeof c.v);
+    std::memcpy(p + 0x310, &c.fpcr, 4); std::memcpy(p + 0x314, &c.fpsr, 4);
+    put64(0x318, c.tpidr_el0);
+    return 0;
 }
 
 } // namespace nxrt
