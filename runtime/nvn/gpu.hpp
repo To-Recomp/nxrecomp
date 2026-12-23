@@ -44,7 +44,7 @@ private:
     void trace_begin();
     void trace_end(const char* what, uint32_t mode, int count);
     uint32_t trace_query_ = 0;
-    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1; bool no_a2c = false, no_cull = false, flip_front = false; FILE* trace = nullptr; } dbg_;
+    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1; bool no_a2c = false, no_cull = false, no_depth = false, flip_front = false; FILE* trace = nullptr; } dbg_;
     uint64_t draw_frame_ = ~0ull; uint32_t draw_idx_ = 0; int cur_draw_idx_ = 0; bool cur_draw_active_ = false, tracing_ = false;
     std::string draw_tex_;
     std::chrono::steady_clock::time_point t_start_;

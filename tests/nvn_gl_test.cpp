@@ -6,13 +6,15 @@ using namespace nvt;
 
 namespace {
 
-constexpr uint64_t kVS = 1, kFS_UBO = 2, kFS_TEX = 3, kVS_TEX = 4;
+constexpr uint64_t kVS = 1, kFS_UBO = 2, kFS_TEX = 3, kVS_TEX = 4, kVS_Z = 5;
 bool test_compiler(const uint8_t*, const ShaderSource& s, StageGlsl& out, std::string& err) {
     static const char* vs = "#version 450\nout gl_PerVertex { vec4 gl_Position; };\nlayout(location=0) in vec2 pos;\nvoid main(){ gl_Position = vec4(pos, 0.0, 1.0); }\n";
     static const char* fs_ubo = "#version 450\nlayout(std140, binding=16) uniform U { vec4 color; };\nlayout(location=0) out vec4 o;\nvoid main(){ o = color; }\n";
     static const char* vs_tex = "#version 450\nout gl_PerVertex { vec4 gl_Position; };\nlayout(location=0) in vec2 pos;\nlayout(location=1) in vec2 uv;\nlayout(location=0) out vec2 vuv;\nvoid main(){ vuv = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n";
     static const char* fs_tex = "#version 450\nlayout(binding=16) uniform sampler2D t;\nlayout(location=0) in vec2 vuv;\nlayout(location=0) out vec4 o;\nvoid main(){ o = texture(t, vuv); }\n";
+    static const char* vs_z = "#version 450\nout gl_PerVertex { vec4 gl_Position; };\nlayout(location=0) in vec3 pos;\nvoid main(){ gl_Position = vec4(pos, 1.0); }\n";
     switch (s.data) {
+    case kVS_Z: out.stage = NVN_SHADER_STAGE_VERTEX; out.source = vs_z; return true;
     case kVS: out.stage = NVN_SHADER_STAGE_VERTEX; out.source = vs; return true;
     case kVS_TEX: out.stage = NVN_SHADER_STAGE_VERTEX; out.source = vs_tex; return true;
     case kFS_UBO: out.stage = NVN_SHADER_STAGE_FRAGMENT; out.source = fs_ubo; out.ubo_vec4[0] = 1; return true;
@@ -236,6 +238,42 @@ int main() {
         submit(g.call("nvnCommandBufferEndRecording", {cb}));
         v = read_px(rt, W, H);
         CHECK(near4(px(v, W, 10, 10), {51, 204, 0, 51}));    // alpha: ONE / ZERO keeps the source alpha 0.2
+    }
+    // ---- depth test with the default depth range [0, 1] (no SetDepthRange call): a far triangle drawn first must not hide a near one drawn after it ----
+    {
+        // NDC z = +0.5 (far, window depth 0.75) green, then z = -0.5 (near, 0.25) red, then z = +0.5 blue again: depth LESS keeps red.
+        auto tri = [](float z) { return std::array<float, 9>{-1, -1, z, 3, -1, z, -1, 3, z}; };
+        auto far_t = tri(0.5f), near_t = tri(-0.5f);
+        uint64_t vb_far = make_buffer(far_t.data(), 36), vb_near = make_buffer(near_t.data(), 36);
+        float green[4] = {0, 1, 0, 1}, red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1};
+        uint64_t ub_g = make_buffer(green, 16), ub_r = make_buffer(red, 16), ub_b = make_buffer(blue, 16);
+        uint64_t zrt = make_texture(NVN_TEXTURE_TARGET_2D, W, H, 1, NVN_FORMAT_RGBA8, 1, 0);
+        uint64_t zd = make_texture(NVN_TEXTURE_TARGET_2D, W, H, 1, NVN_FORMAT_DEPTH24_STENCIL8, 1, 0);
+        uint64_t prog = make_program(kVS_Z, kFS_UBO);
+        uint64_t attr = g.alloc(4), stream = g.alloc(8), ds = g.alloc(8);
+        g.call("nvnVertexAttribStateSetDefaults", {attr}); g.call("nvnVertexAttribStateSetFormat", {attr, NVN_FORMAT_RGB32F, 0}); g.call("nvnVertexAttribStateSetStreamIndex", {attr, 0});
+        g.call("nvnVertexStreamStateSetDefaults", {stream}); g.call("nvnVertexStreamStateSetStride", {stream, 12});
+        g.call("nvnDepthStencilStateSetDefaults", {ds}); g.call("nvnDepthStencilStateSetDepthTestEnable", {ds, 1}); g.call("nvnDepthStencilStateSetDepthWriteEnable", {ds, 1});
+        g.call("nvnDepthStencilStateSetDepthFunc", {ds, NVN_DEPTH_FUNC_LESS});
+        uint64_t clr = g.alloc(16); float z0[4] = {0, 0, 0, 1}; std::memcpy(g.h(clr), z0, 16);
+        uint64_t arr = g.alloc(8); *g.P<uint64_t>(arr) = zrt;
+        g.call("nvnCommandBufferBeginRecording", {cb});
+        g.call("nvnCommandBufferSetRenderTargets", {cb, 1, arr, 0, zd, 0});
+        g.call("nvnCommandBufferSetScissor", {cb, 0, 0, W, H}); g.call("nvnCommandBufferSetViewport", {cb, 0, 0, W, H});
+        g.call("nvnCommandBufferClearColor", {cb, 0, clr, 0xF});
+        g.call("nvnCommandBufferClearDepthStencil", {cb, 1, 3}, {1.0f});
+        g.call("nvnCommandBufferBindDepthStencilState", {cb, ds});
+        g.call("nvnCommandBufferBindVertexAttribState", {cb, 1, attr}); g.call("nvnCommandBufferBindVertexStreamState", {cb, 1, stream});
+        g.call("nvnCommandBufferBindProgram", {cb, prog, 3});
+        auto draw = [&](uint64_t vb, uint64_t ub) {
+            g.call("nvnCommandBufferBindVertexBuffer", {cb, 0, g.call("nvnBufferGetAddress", {vb}), 36});
+            g.call("nvnCommandBufferBindUniformBuffer", {cb, NVN_SHADER_STAGE_FRAGMENT, 0, g.call("nvnBufferGetAddress", {ub}), 16});
+            g.call("nvnCommandBufferDrawArrays", {cb, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3});
+        };
+        draw(vb_far, ub_g); draw(vb_near, ub_r); draw(vb_far, ub_b);
+        submit(g.call("nvnCommandBufferEndRecording", {cb}));
+        auto v = read_px(zrt, W, H);
+        CHECK(near4(px(v, W, 20, 20), {255, 0, 0, 255}));
     }
     // ---- indexed draw with base vertex into the lower-left quarter, textured through texture/sampler pools ----
     {

@@ -94,7 +94,7 @@ struct Gpu::State {
     std::shared_ptr<ProgramObj> prog[5];
     float vp[16][4]{}; bool vp_set = false; int vp_count = 1;
     int sc[16][4]{}; bool sc_set = false;
-    float dr[16][2]{};
+    float dr[16][2] = {{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}};     // NVN default depth range
     RT color_rt[8]; int n_color = 0; RT depth_rt;
     bool logged_binding[5][16] = {};
     std::shared_ptr<TexPool> tex_pool; std::shared_ptr<SamplerPoolObj> samp_pool;
@@ -121,7 +121,7 @@ Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>(
     // NXRT_NVN_SKIP_DRAW=<i> / NXRT_NVN_ONLY_DRAW=<i> skip / keep only draw i of that frame, NXRT_NVN_NO_A2C=1 ignores alpha-to-coverage.
     auto num = [](const char* k, int d) { const char* v = std::getenv(k); return v ? std::atoi(v) : d; };
     dbg_.frame = num("NXRT_NVN_TRACE_FRAME", -1); dbg_.skip = num("NXRT_NVN_SKIP_DRAW", -1); dbg_.only = num("NXRT_NVN_ONLY_DRAW", -1);
-    dbg_.no_cull = num("NXRT_NVN_NO_CULL", 0) != 0; dbg_.flip_front = num("NXRT_NVN_FLIP_FRONT", 0) != 0;
+    dbg_.no_cull = num("NXRT_NVN_NO_CULL", 0) != 0; dbg_.no_depth = num("NXRT_NVN_NO_DEPTH", 0) != 0; dbg_.flip_front = num("NXRT_NVN_FLIP_FRONT", 0) != 0;
     dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1);   // seconds since start: trace the first frame at or after it
     t_start_ = std::chrono::steady_clock::now();
     if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
@@ -587,7 +587,7 @@ void Gpu::apply_fixed_state() {
     if (s.color.logic_op != NVN_LOGIC_OP_COPY) { gl_.glEnable(GL_COLOR_LOGIC_OP); gl_.glLogicOp(0x1500 + s.color.logic_op); } else gl_.glDisable(GL_COLOR_LOGIC_OP);
     // depth / stencil
     const DepthStencilData& d = s.ds;
-    if (d.flags & 1) { gl_.glEnable(GL_DEPTH_TEST); gl_.glDepthFunc(gl_cmp(d.depth_func)); } else gl_.glDisable(GL_DEPTH_TEST);
+    if ((d.flags & 1) && !dbg_.no_depth) { gl_.glEnable(GL_DEPTH_TEST); gl_.glDepthFunc(gl_cmp(d.depth_func)); } else gl_.glDisable(GL_DEPTH_TEST);
     gl_.glDepthMask((d.flags >> 1) & 1);
     if (d.flags & 4) {
         gl_.glEnable(GL_STENCIL_TEST);
@@ -739,6 +739,14 @@ void Gpu::draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, 
     State& s = *st_;
     uint32_t isz = index_size(type);
     uint64_t bytes = uint64_t(count) * isz;
+    if (dbg_.trace && cur_draw_active_) {
+        uint32_t maxv = isz == 1 ? 0xFFu : isz == 2 ? 0xFFFFu : 0xFFFFFFFFu; int restarts = 0; uint32_t hi = 0;
+        auto rdi = [&](int i) -> uint32_t { const uint8_t* p = mem + addr + uint64_t(i) * isz; return isz == 1 ? *p : isz == 2 ? uint32_t(*reinterpret_cast<const uint16_t*>(p)) : *reinterpret_cast<const uint32_t*>(p); };
+        for (int i = 0; i < count; i++) { uint32_t v = rdi(i); if (v == maxv) restarts++; else hi = std::max(hi, v); }
+        std::fprintf(dbg_.trace, "  indices: type %u (%u bytes) count %d at 0x%llx base_vertex %d instances %d; restart enabled %d index 0x%x; max-value indices %d; highest real index %u; first:", type, isz, count, (unsigned long long)addr, base_vertex, instances, int(s.prim_restart), s.restart_index, restarts, hi);
+        for (int i = 0; i < std::min(count, 24); i++) std::fprintf(dbg_.trace, " %u", rdi(i));
+        std::fprintf(dbg_.trace, "\n");
+    }
     if (mode == NVN_DRAW_PRIMITIVE_QUADS) {
         std::vector<uint32_t> idx;
         auto rd = [&](int i) -> uint32_t { const uint8_t* p = mem + addr + uint64_t(i) * isz; return isz == 1 ? *p : isz == 2 ? uint32_t(*reinterpret_cast<const uint16_t*>(p)) : *reinterpret_cast<const uint32_t*>(p); };

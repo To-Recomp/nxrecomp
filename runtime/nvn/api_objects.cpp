@@ -82,7 +82,7 @@ void register_device(FnTable& t) {
     FN("DeviceGenerateDebugDomainId") { c.x[0] = nvn_of(c).next_debug_domain++; });
     FN("DeviceSetWindowOriginMode") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] DeviceSetWindowOriginMode(%u)\n", U(c, 1)); nvn_of(c).device->window_origin = U(c, 1); });
     FN("DeviceGetWindowOriginMode") { c.x[0] = nvn_of(c).device->window_origin; });
-    FN("DeviceSetDepthMode") { nvn_of(c).device->depth_mode = U(c, 1); });
+    FN("DeviceSetDepthMode") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] DeviceSetDepthMode(%u)\n", U(c, 1)); nvn_of(c).device->depth_mode = U(c, 1); });
     FN("DeviceGetDepthMode") { c.x[0] = nvn_of(c).device->depth_mode; });
     FN("DeviceRegisterFastClearColor") { c.x[0] = 1; });
     FN("DeviceRegisterFastClearColori") { c.x[0] = 1; });
