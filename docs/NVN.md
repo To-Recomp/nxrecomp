@@ -109,6 +109,6 @@ fixed-function state and persistently mapped upload buffers.
 | `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
 | `--log-nvn` | calls (sync, submit, present, window origin), texture creation, guest-storage texture uploads, per-list and per-draw counts |
 
-Open issue (classroom scene): all draws use front face CW and cull BACK (or FRONT for the outline pass). With the literal GL mapping the full-screen and
-environment draws render but the character models show their back faces (faces missing); with the front face inverted the characters are right and the
-full-screen/environment draws are culled (0 samples). Per-draw sample counts of both runs are the evidence; the cause is not found yet.
+Resolved (classroom scene): the "two families need opposite windings" symptom was not winding. The viewport depth range defaulted to {0, 0}, so a game that
+never calls `nvnCommandBufferSetDepthRange` got depth 0 everywhere and draw order replaced depth testing; the front face is taken literally. The default is
+now [0, 1] (`nvn_gl_test` has a depth-order regression test).
