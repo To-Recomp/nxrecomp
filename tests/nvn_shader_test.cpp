@@ -2,6 +2,14 @@
 // is translated to GLSL and rendered; expected pixels are computed by hand. Skips (exit 77) without an OpenGL 4.5 context.
 #include "nvn_harness.hpp"
 #include "shader/translate.hpp"
+#include <cstdlib>
+#include <functional>
+#include <map>
+#ifdef _WIN32
+#define NULL_DEVICE "NUL"
+#else
+#define NULL_DEVICE "/dev/null"
+#endif
 
 using namespace nvt;
 
@@ -28,6 +36,107 @@ std::vector<uint64_t> stream(const std::vector<uint64_t>& insns) {
     return out;
 }
 
+// ---- more encoders (Maxwell ISA tables) and a tiny label-resolving assembler ------------------------------------------------------------------------------
+uint64_t pr(int p, bool inv = false) { return (uint64_t(p) << 16) | (uint64_t(inv) << 19); }                    // guard predicate of an instruction
+uint64_t Rd_(int r) { return uint64_t(r); }
+uint64_t Ra_(int r) { return uint64_t(r) << 8; }
+uint64_t Rb_(int r) { return uint64_t(r) << 20; }
+uint64_t Rc_(int r) { return uint64_t(r) << 39; }
+uint64_t imm20(int v) { return (uint64_t(v) & 0x7FFFF) << 20 | (uint64_t(v < 0) << 56); }                   // 20-bit signed immediate of the I forms
+uint64_t cb34(int bank, int word) { return (uint64_t(bank) << 34) | (uint64_t(word) << 20); }
+constexpr int RZ_ = 255;
+
+uint64_t iadd(int rd, int ra, int rb, bool na = false, bool nb = false, uint64_t g = PT) { return 0x5C10000000000000ull | (uint64_t(na) << 49) | (uint64_t(nb) << 48) | Rd_(rd) | Ra_(ra) | Rb_(rb) | g; }
+uint64_t iadd32i(int rd, int ra, uint32_t imm) { return 0x1C00000000000000ull | (uint64_t(imm) << 20) | PT | Ra_(ra) | Rd_(rd); }
+uint64_t iadd3(int rd, int ra, int rb, int rc, uint64_t flags = 0) { return 0x5CC0000000000000ull | flags | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t iscadd(int rd, int ra, int rb, int sh) { return 0x5C18000000000000ull | (uint64_t(sh) << 39) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t shl_i(int rd, int ra, int n) { return 0x3848000000000000ull | imm20(n) | Rd_(rd) | Ra_(ra) | PT; }
+uint64_t shr_r(int rd, int ra, int rb, bool sgn) { return 0x5C28000000000000ull | (uint64_t(sgn) << 48) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t shf_lr(int rd, int ra, int rb, int rc, uint64_t flags) { return 0x5BF8000000000000ull | flags | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t lop_i(int rd, int ra, uint32_t imm, int op) { return 0x3840000000000000ull | (uint64_t(op) << 41) | imm20(int(imm)) | (7ull << 48) | Rd_(rd) | Ra_(ra) | PT; }
+uint64_t lop32i(int rd, int ra, uint32_t imm, int op) { return 0x0400000000000000ull | (uint64_t(op) << 53) | (uint64_t(imm) << 20) | Rd_(rd) | Ra_(ra) | PT; }
+uint64_t lop3_r(int rd, int ra, int rb, int rc, int lut) { return 0x5BE0000000000000ull | (7ull << 48) | (uint64_t(lut) << 28) | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t xmad_r(int rd, int ra, int rb, int rc, uint64_t flags) { return 0x5B00000000000000ull | flags | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+constexpr uint64_t XM_H1A = 1ull << 53, XM_H1B = 1ull << 35, XM_PSL = 1ull << 36, XM_MRG = 1ull << 37, XM_CBCC = 4ull << 50, XM_CHI = 2ull << 50;
+uint64_t bfe_r(int rd, int ra, int rb, bool sgn) { return 0x5C00000000000000ull | (uint64_t(sgn) << 48) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t bfi_r(int rd, int ra, int rb, int rc) { return 0x5BF0000000000000ull | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t popc_r(int rd, int rb) { return 0x5C08000000000000ull | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t flo_r(int rd, int rb, bool sgn) { return 0x5C30000000000000ull | (uint64_t(sgn) << 48) | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t prmt_r(int rd, int ra, int rb, int rc, int mode) { return 0x5BC0000000000000ull | (uint64_t(mode) << 48) | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t imnmx_r(int rd, int ra, int rb, int p, bool sgn) { return 0x5C20000000000000ull | (uint64_t(sgn) << 48) | (uint64_t(p) << 39) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t lea_r(int rd, int ra, int rb, int sh) { return 0x5BD0000000000000ull | (7ull << 48) | (uint64_t(sh) << 39) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t leahi_r(int rd, int ra, int rb, int rc, int sh) { return 0x5BD8000000000000ull | (7ull << 48) | (uint64_t(sh) << 28) | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+enum Cmp { F = 0, LT, EQ, LE, GT, NE, GE, T };
+uint64_t isetp_r(int pd, int ra, int rb, Cmp c, bool sgn, uint64_t g = PT) { return 0x5B60000000000000ull | (uint64_t(c) << 49) | (uint64_t(sgn) << 48) | (7ull << 39) | (uint64_t(pd) << 3) | (7ull) | Ra_(ra) | Rb_(rb) | g; }
+uint64_t isetp_i(int pd, int ra, int imm, Cmp c, bool sgn) { return 0x3660000000000000ull | (uint64_t(c) << 49) | (uint64_t(sgn) << 48) | (7ull << 39) | (uint64_t(pd) << 3) | 7ull | Ra_(ra) | imm20(imm) | PT; }
+uint64_t iset_r(int rd, int ra, int rb, Cmp c, bool sgn, bool bf) { return 0x5B50000000000000ull | (uint64_t(c) << 49) | (uint64_t(sgn) << 48) | (uint64_t(bf) << 44) | (7ull << 39) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t icmp_r(int rd, int ra, int rb, int rc, Cmp c, bool sgn) { return 0x5B40000000000000ull | (uint64_t(c) << 49) | (uint64_t(sgn) << 48) | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t imad_r(int rd, int ra, int rb, int rc, bool sgn = false, bool hi = false) { return 0x5A00000000000000ull | (uint64_t(hi) << 54) | (uint64_t(sgn) << 53) | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t i2f_r(int rd, int rb, int ssz, bool sgn) { return 0x5CB8000000000000ull | (uint64_t(sgn) << 13) | (uint64_t(ssz) << 10) | (2ull << 8) | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t f2i_r(int rd, int rb, int dsz, bool sgn, int rm) { return 0x5CB0000000000000ull | (uint64_t(rm) << 39) | (uint64_t(sgn) << 12) | (2ull << 10) | (uint64_t(dsz) << 8) | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t i2i_r(int rd, int rb, int dsz, bool dsgn, int ssz, bool ssgn, bool sat_) { return 0x5CE0000000000000ull | (uint64_t(sat_) << 50) | (uint64_t(ssgn) << 13) | (uint64_t(dsgn) << 12) | (uint64_t(ssz) << 10) | (uint64_t(dsz) << 8) | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t f2f_r(int rd, int rb, int dsz, int ssz, uint64_t flags = 0) { return 0x5CA8000000000000ull | flags | (uint64_t(ssz) << 10) | (uint64_t(dsz) << 8) | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t fadd_r(int rd, int ra, int rb) { return 0x5C58000000000000ull | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t fadd32i(int rd, int ra, float f) { uint32_t u; std::memcpy(&u, &f, 4); return 0x0800000000000000ull | (uint64_t(u) << 20) | Rd_(rd) | Ra_(ra) | PT; }
+uint64_t fmul32i(int rd, int ra, float f) { uint32_t u; std::memcpy(&u, &f, 4); return 0x1E00000000000000ull | (uint64_t(u) << 20) | Rd_(rd) | Ra_(ra) | PT; }
+uint64_t fset_r(int rd, int ra, int rb, int cmp4, bool bf) { return 0x5800000000000000ull | (uint64_t(cmp4) << 48) | (uint64_t(bf) << 52) | (7ull << 39) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t fsetp_i(int pd, int ra, float f, int cmp4) { uint32_t u; std::memcpy(&u, &f, 4); return 0x36B0000000000000ull | (uint64_t(cmp4) << 48) | (7ull << 39) | (uint64_t(pd) << 3) | 7ull | Ra_(ra) | imm20(int(u >> 12)) | PT; }
+uint64_t hadd2_r(int rd, int ra, int rb) { return 0x5D10000000000000ull | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t hmul2_r(int rd, int ra, int rb) { return 0x5D08000000000000ull | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t hfma2_r(int rd, int ra, int rb, int rc) { return 0x5D00000000000000ull | Rd_(rd) | Ra_(ra) | Rb_(rb) | Rc_(rc) | PT; }
+uint64_t ldl(int rd, int ra, int off) { return 0xEF40000000000000ull | (4ull << 48) | ((uint64_t(off) & 0xFFFFFF) << 20) | Ra_(ra) | Rd_(rd) | PT; }
+uint64_t stl(int ra, int off, int rd) { return 0xEF50000000000000ull | (4ull << 48) | ((uint64_t(off) & 0xFFFFFF) << 20) | Ra_(ra) | Rd_(rd) | PT; }
+uint64_t ldc(int rd, int ra, int bank, int off, int type = 4) { return 0xEF90000000000000ull | (uint64_t(type) << 48) | (uint64_t(bank) << 36) | (uint64_t(off & 0xFFFF) << 20) | Ra_(ra) | Rd_(rd) | PT; }
+uint64_t s2r(int rd, int sr) { return 0xF0C8000000000000ull | (uint64_t(sr) << 20) | Rd_(rd) | PT; }
+uint64_t sel_r(int rd, int ra, int rb, int p, bool inv = false) { return 0x5CA0000000000000ull | (uint64_t(p) << 39) | (uint64_t(inv) << 42) | Rd_(rd) | Ra_(ra) | Rb_(rb) | PT; }
+uint64_t mov_r(int rd, int rb) { return 0x5C98000000000000ull | (0xFull << 39) | Rd_(rd) | Rb_(rb) | PT; }
+uint64_t movc_w(int rd, int bank, int word) { return movc(rd, bank, word); }
+uint64_t lop_or_c(int rd, int ra, int bank, int word) { return 0x4C40000000000000ull | (1ull << 41) | (7ull << 48) | cb34(bank, word) | Ra_(ra) | Rd_(rd) | PT; }
+// control flow: the target is resolved by Asm
+uint64_t bra_(uint64_t g = PT) { return 0xE24000000000000Full | g; }
+uint64_t sync_(uint64_t g = PT) { return 0xF0F800000000000Full | g; }
+uint64_t brk_(uint64_t g = PT) { return 0xE34000000000000Full | g; }
+uint64_t cont_(uint64_t g = PT) { return 0xE35000000000000Full | g; }
+uint64_t exitp(uint64_t g) { return 0xE30000000000000Full | g; }
+uint64_t ssy_() { return 0xE290000000000000ull; }
+uint64_t pbk_() { return 0xE2A0000000000000ull; }
+uint64_t pcnt_() { return 0xE2B0000000000000ull; }
+uint64_t kil_(uint64_t g) { return 0xE33000000000000Full | g; }
+// textures. dim3 = (cube/3D/2D/1D << 1) | array
+constexpr int D1 = 0, D2 = 2, D3 = 4, DCUBE = 6, ARR = 1;
+uint64_t tex_b(int rd, int ra, int rb, int mask, int dim3, int lod, bool aoffi = false, bool dc = false) {
+    return 0xDEB8000000000000ull | (uint64_t(dim3) << 28) | (uint64_t(mask) << 31) | (uint64_t(lod) << 37) | (uint64_t(aoffi) << 36) | (uint64_t(dc) << 50) | PT | Rd_(rd) | Ra_(ra) | Rb_(rb);
+}
+uint64_t tld_b(int rd, int ra, int rb, int mask, int dim3, bool ms, bool lod, bool aoffi = false) {
+    return 0xDD38000000000000ull | (uint64_t(dim3) << 28) | (uint64_t(mask) << 31) | (uint64_t(ms) << 50) | (uint64_t(lod) << 55) | (uint64_t(aoffi) << 35) | PT | Rd_(rd) | Ra_(ra) | Rb_(rb);
+}
+uint64_t tld4_b(int rd, int ra, int rb, int mask, int dim3, int comp, bool aoffi = false, bool dc = false) {
+    return 0xDEF8000000000000ull | (uint64_t(dim3) << 28) | (uint64_t(mask) << 31) | (uint64_t(comp) << 38) | (uint64_t(aoffi) << 36) | (uint64_t(dc) << 50) | PT | Rd_(rd) | Ra_(ra) | Rb_(rb);
+}
+uint64_t txq_b(int rd, int ra, int mask) { return 0xDF50000000000000ull | (uint64_t(1) << 22) | (uint64_t(mask) << 31) | PT | Rd_(rd) | Ra_(ra); }
+uint64_t txq_i(int rd, int ra, int mask, int word) { return 0xDF48000000000000ull | (uint64_t(1) << 22) | (uint64_t(mask) << 31) | (uint64_t(word) << 36) | PT | Rd_(rd) | Ra_(ra); }
+uint64_t tex_i(int rd, int ra, int rb, int mask, int dim3, int word) {                                    // non-bindless TEX: handle in c[2][word]
+    return 0xC038000000000000ull | (uint64_t(dim3) << 28) | (uint64_t(mask) << 31) | (uint64_t(word) << 36) | PT | Rd_(rd) | Ra_(ra) | Rb_(rb);
+}
+
+inline int pcof(int k) { return 8 * (k + 1 + k / 3); }          // byte offset of instruction k in the stream (a scheduling word precedes every three)
+struct Asm {
+    struct Item { uint64_t w; std::string target; };
+    std::vector<Item> items; std::map<std::string, int> labels;
+    Asm& op(uint64_t w) { items.push_back({w, ""}); return *this; }
+    Asm& br(uint64_t w, const char* target) { items.push_back({w, target}); return *this; }
+    Asm& label(const char* l) { labels[l] = int(items.size()); return *this; }
+    std::vector<uint64_t> done() const {
+        std::vector<uint64_t> out;
+        for (size_t i = 0; i < items.size(); i++) {
+            uint64_t w = items[i].w;
+            if (!items[i].target.empty()) { int rel = pcof(labels.at(items[i].target)) - (pcof(int(i)) + 8); w |= (uint64_t(rel) & 0xFFFFFF) << 20; }
+            out.push_back(w);
+        }
+        return out;
+    }
+};
+
 struct Shader { uint64_t data, control; };
 // Guest-memory image of a shader: control section (magic, constant-data offset, SPH offset) + GPU code (prefix, 0x50-byte SPH, SASS, constants).
 Shader build(Guest& g, uint32_t type, uint32_t stage, const std::vector<uint64_t>& insns, uint32_t omap_targets = 0, uint32_t imap0 = 0, std::vector<float> consts = {}) {
@@ -46,10 +155,10 @@ Shader build(Guest& g, uint32_t type, uint32_t stage, const std::vector<uint64_t
 
 void test_translate_errors(Guest& g) {
     // an opcode outside the implemented subset is reported by name together with a hash of the shader
-    Shader s = build(g, 1, 1, {0x5C10000000070000ull /* IADD R0, R0, R0 */, exit_()});
+    Shader s = build(g, 1, 1, {0x5C70000000070000ull /* DADD R0, R0, R0 */, exit_()});
     StageGlsl out; std::string err;
     CHECK(!translate_maxwell(g.c.mem, {s.data, s.control}, out, err));
-    CHECK(err.find("Iadd") != std::string::npos);
+    CHECK(err.find("Dadd") != std::string::npos);
     CHECK(err.find("shader hash") != std::string::npos);
     // a control section without the GLSLC magic is rejected
     Shader bad = build(g, 1, 1, {exit_()});
@@ -58,11 +167,276 @@ void test_translate_errors(Guest& g) {
     CHECK(err.find("magic") != std::string::npos);
 }
 
+// ---- translator-only tests (no GPU): the generated GLSL is inspected and, when glslangValidator is installed, validated ----------------------------------------
+struct TShader { std::vector<uint8_t> mem; ShaderSource src; };
+// stage: SPH stage number (1 vertex, 5 fragment); compute = no SPH, code from the start of the blob, local size (2, 3, 4)
+TShader tbuild(const std::vector<uint64_t>& insns, uint32_t stage = 5, uint32_t omap = 0xF, bool compute = false) {
+    TShader t; t.mem.assign(0x4000, 0);
+    uint64_t data = 0x100, ctl = 0x2200;
+    uint32_t* c = reinterpret_cast<uint32_t*>(&t.mem[ctl]);
+    c[0] = 0x98761234u; c[0x700 / 4] = 0x1000; c[0x708 / 4] = compute ? 0 : 0x30;
+    std::vector<uint64_t> code = stream(insns);
+    if (compute) { c[0x748 / 4] = 2; c[0x74c / 4] = 3; c[0x750 / 4] = 4; std::memcpy(&t.mem[data], code.data(), code.size() * 8); }
+    else {
+        uint32_t* sph = reinterpret_cast<uint32_t*>(&t.mem[data + 0x30]);
+        sph[0] = (stage == 5 ? 2u : 1u) | (3u << 5) | (stage << 10);
+        sph[18] = omap;
+        std::memcpy(&t.mem[data + 0x80], code.data(), code.size() * 8);
+    }
+    float k[4] = {0.5f, 2.0f, 0, 0}; std::memcpy(&t.mem[data + 0x1000], k, sizeof k);
+    t.src = {data, ctl};
+    return t;
+}
+struct Tr { bool ok; std::string glsl, err; StageGlsl out; };
+Tr tr(const std::vector<uint64_t>& insns, uint32_t stage = 5, bool compute = false) {
+    TShader t = tbuild(insns, stage, 0xF, compute);
+    Tr r; r.ok = translate_maxwell(t.mem.data(), t.src, r.out, r.err); r.glsl = r.out.source;
+    if (!r.ok) std::fprintf(stderr, "translate error: %s\n", r.err.c_str());
+    return r;
+}
+bool has(const std::string& s, const char* sub) { return s.find(sub) != std::string::npos; }
+bool glslang_present() {
+    static int p = -1;
+    if (p < 0) p = std::system("glslangValidator --version > " NULL_DEVICE " 2>&1") == 0;
+    return p;
+}
+// validates `glsl` as a stage of `ext` (vert/frag/comp); returns true when glslangValidator is not installed
+bool glsl_valid(const std::string& glsl, const char* ext, const char* what) {
+    if (!glslang_present()) return true;
+    std::string path = std::string("nvn_shader_test_tmp.") + ext;
+    if (FILE* f = std::fopen(path.c_str(), "wb")) { std::fwrite(glsl.data(), 1, glsl.size(), f); std::fclose(f); }
+    std::string cmd = "glslangValidator " + path + " > nvn_shader_test_tmp.log 2>&1";
+    int rc = std::system(cmd.c_str());
+    if (rc != 0) {
+        std::fprintf(stderr, "glslangValidator rejected the GLSL of '%s':\n", what);
+        if (FILE* f = std::fopen("nvn_shader_test_tmp.log", "rb")) { char b[512]; size_t n; while ((n = std::fread(b, 1, sizeof b, f)) > 0) std::fwrite(b, 1, n, stderr); std::fclose(f); }
+        std::fprintf(stderr, "%s\n", glsl.c_str());
+    }
+    std::remove(path.c_str()); std::remove("nvn_shader_test_tmp.log");
+    return rc == 0;
+}
+#define CHECK_GLSL(r, ext, what) do { CHECK((r).ok); if ((r).ok) CHECK(glsl_valid((r).glsl, ext, what)); } while (0)
+
+Asm prelude_fs() { Asm a; a.op(mov32i(0, 0)).op(mov32i(1, 0)).op(mov32i(2, 0)).op(mov32i(3, 0x3f800000)); return a; }
+
+void test_control_flow() {
+    // if / else with SSY ... SYNC reconvergence
+    {
+        Asm a = prelude_fs();
+        a.op(movc(5, 3, 0)).op(isetp_r(0, 5, RZ_, NE, false)).br(ssy_(), "join").br(bra_(pr(0)), "then")
+         .op(mov32i(0, 0x3f000000)).op(sync_()).label("then").op(mov32i(0, 0x3f800000)).op(sync_()).label("join").op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "if/else");
+        CHECK(has(r.glsl, "switch (pc)")); CHECK(has(r.glsl, "uint pc = 0x8u;")); CHECK(has(r.glsl, "continue;")); CHECK(!has(r.glsl, "skip"));
+    }
+    // loop: PBK ... BRK, backward BRA
+    {
+        Asm a = prelude_fs();
+        a.br(pbk_(), "end").label("loop").op(fadd32i(0, 0, 0.25f)).op(iadd32i(1, 1, 1)).op(isetp_i(0, 1, 4, GE, false)).op(brk_(pr(0))).br(bra_(), "loop").label("end").op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "PBK/BRK loop");
+        CHECK(has(r.glsl, "switch (pc)")); CHECK(has(r.glsl, "if (P0) { pc = 0x"));
+    }
+    // PCNT / CONT: a loop with `continue`
+    {
+        Asm a = prelude_fs();
+        a.br(pbk_(), "end").label("head").br(pcnt_(), "cont").op(iadd32i(1, 1, 1)).op(isetp_i(0, 1, 4, GE, false)).op(brk_(pr(0)))
+         .op(isetp_i(1, 1, 2, EQ, false)).op(cont_(pr(1))).op(fadd32i(0, 0, 0.25f)).label("cont").br(bra_(), "head").label("end").op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "PCNT/CONT loop");
+    }
+    // predicated EXIT and KIL keep straight-line code (no state machine)
+    {
+        Asm a = prelude_fs();
+        a.op(movc(5, 3, 0)).op(isetp_r(0, 5, RZ_, NE, false)).op(kil_(pr(0))).op(exitp(pr(0, true))).op(mov32i(0, 0x3f800000)).op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "predicated exit");
+        CHECK(!has(r.glsl, "switch (pc)")); CHECK(has(r.glsl, "if (P0) discard;")); CHECK(has(r.glsl, "if (!P0) {"));
+    }
+    // nested divergence: an inner SSY region inside the then-arm of an outer one
+    {
+        Asm a = prelude_fs();
+        a.op(movc(5, 3, 0)).op(isetp_r(0, 5, RZ_, NE, false)).op(isetp_i(1, 5, 2, GT, false)).br(ssy_(), "outer")
+         .br(bra_(pr(0)), "other").br(ssy_(), "inner").br(bra_(pr(1)), "inner_else").op(mov32i(0, 0x3f000000)).op(sync_()).label("inner_else").op(mov32i(0, 0x3e800000)).op(sync_())
+         .label("inner").op(mov32i(1, 0x3f000000)).op(sync_()).label("other").op(mov32i(2, 0x3f000000)).op(sync_()).label("outer").op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "nested SSY");
+    }
+    // unsupported control flow is reported by name
+    {
+        Asm a = prelude_fs(); a.op(0xE250000000000000ull | PT | 0xF).op(exit_());                      // BRX
+        Tr r = tr(a.done()); CHECK(!r.ok); CHECK(has(r.err, "Brx"));
+        Asm b = prelude_fs(); b.op(sync_()).op(exit_());
+        Tr rb = tr(b.done()); CHECK(!rb.ok); CHECK(has(rb.err, "empty SSY stack"));
+        Asm c = prelude_fs(); c.op(0xE260000000070000ull | 0xF).op(exit_());                          // CAL
+        Tr rc = tr(c.done()); CHECK(!rc.ok); CHECK(has(rc.err, "Cal"));
+    }
+}
+
+void test_integer_ops() {
+    Asm a = prelude_fs();
+    a.op(mov32i(4, 5)).op(mov32i(5, 7)).op(mov32i(6, 0x80000001u))
+     .op(iadd(8, 4, 5)).op(iadd(9, 4, 5, false, true)).op(iadd32i(10, 4, 100)).op(iadd3(11, 4, 5, 6)).op(iscadd(12, 4, 5, 2))
+     .op(shl_i(13, 4, 3)).op(shr_r(14, 4, 5, false)).op(shr_r(15, 6, 5, true)).op(shf_lr(16, 6, 4, 6, (1ull << 50) | (1ull << 48)))
+     .op(lop_i(17, 4, 0xff, 0)).op(lop32i(18, 4, 0xf0f0, 2)).op(lop3_r(19, 4, 5, 6, 0x96)).op(lop3_r(20, 4, 5, 6, 0xe8)).op(lop3_r(21, 4, 5, 6, 0xc0))
+     .op(xmad_r(22, 4, 5, RZ_, 0)).op(xmad_r(23, 4, 5, RZ_, XM_MRG | XM_H1B)).op(xmad_r(24, 4, 23, 22, XM_H1A | XM_H1B | XM_PSL | XM_CBCC))
+     .op(bfe_r(25, 6, 5, true)).op(bfi_r(26, 4, 5, 6)).op(popc_r(27, 6)).op(flo_r(28, 6, false)).op(prmt_r(29, 4, 5, 6, 0))
+     .op(imnmx_r(30, 4, 5, 0, true)).op(lea_r(31, 4, 5, 3)).op(leahi_r(32, 4, 5, 6, 5)).op(imad_r(33, 4, 5, 6)).op(imad_r(34, 4, 5, 6, true, true))
+     .op(isetp_r(0, 4, 5, LT, true)).op(sel_r(35, 4, 5, 0)).op(iset_r(36, 4, 5, GE, false, true)).op(icmp_r(37, 4, 5, 6, LT, true))
+     .op(exit_());
+    Tr r = tr(a.done());
+    CHECK_GLSL(r, "frag", "integer ALU");
+    CHECK(has(r.glsl, "R8 = (R4 + R5);"));
+    CHECK(has(r.glsl, "R9 = (R4 + (~R5) + 1u);"));                              // subtraction: a + ~b + 1
+    CHECK(has(r.glsl, "R12 = ((R4 << 2u) + R5);"));                              // ISCADD
+    CHECK(has(r.glsl, "R13 = (R4 << 3u);"));                                     // SHL by an immediate
+    CHECK(has(r.glsl, "R17 = (R4 & 0x000000ffu);"));
+    CHECK(has(r.glsl, "R19 = (R4 ^ R5 ^ R6);"));                                 // LOP3 0x96
+    CHECK(has(r.glsl, "R21 = (R4 & R5);"));                                      // LOP3 0xc0 simplifies to a two-input AND
+    CHECK(has(r.glsl, "shl64(")); CHECK(has(r.glsl, "bfe_s(")); CHECK(has(r.glsl, "bfi_(")); CHECK(has(r.glsl, "bitCount(R6)")); CHECK(has(r.glsl, "flo_(R6"));
+    CHECK(has(r.glsl, "prmt_(R4, R5, R6)")); CHECK(has(r.glsl, "min(int(R4), int(R5))")); CHECK(has(r.glsl, "imulExtended("));
+    CHECK(has(r.glsl, "P0 = (c_ && true)")); CHECK(has(r.glsl, "(P0 ? R4 : R5)"));
+    // carry chains: 64-bit addition IADD.CC + IADD.X
+    Asm b = prelude_fs();
+    b.op(mov32i(4, 0xffffffffu)).op(mov32i(5, 1)).op(iadd(6, 4, 5) | (1ull << 47)).op(iadd(7, RZ_, RZ_) | (1ull << 43)).op(exit_());
+    Tr rb = tr(b.done());
+    CHECK_GLSL(rb, "frag", "carry chain");
+    CHECK(has(rb.glsl, "uaddCarry(")); CHECK(has(rb.glsl, "CC_C"));
+    // an unknown opcode of the integer family is still reported by name and hash
+    Tr rd = tr({0x5C70000000070000ull /* DADD */, exit_()});
+    CHECK(!rd.ok); CHECK(has(rd.err, "Dadd")); CHECK(has(rd.err, "shader hash"));
+}
+
+void test_conversions() {
+    Asm a = prelude_fs();
+    a.op(mov32i(4, 0x40490fdb)).op(mov32i(5, 0xfffffffeu))
+     .op(i2f_r(6, 5, 2, true)).op(i2f_r(7, 5, 2, false)).op(i2f_r(8, 5, 1, false))
+     .op(f2i_r(9, 4, 2, true, 3)).op(f2i_r(10, 4, 2, false, 3)).op(f2i_r(11, 4, 0, false, 0))
+     .op(i2i_r(12, 5, 1, false, 2, false, true)).op(i2i_r(13, 5, 2, false, 2, true, true)).op(i2i_r(14, 5, 0, true, 2, true, false))
+     .op(f2f_r(15, 4, 1, 2)).op(f2f_r(16, 15, 2, 1)).op(f2f_r(17, 4, 2, 2, (1ull << 42) | (3ull << 39)))
+     .op(hadd2_r(18, 15, 15)).op(hmul2_r(19, 15, 15)).op(hfma2_r(20, 15, 15, 15))
+     .op(exit_());
+    Tr r = tr(a.done());
+    CHECK_GLSL(r, "frag", "conversions");
+    CHECK(has(r.glsl, "R6 = floatBitsToUint(float(int(R5)));")); CHECK(has(r.glsl, "R7 = floatBitsToUint(float(R5));"));
+    CHECK(has(r.glsl, "R9 = uint(f2i_s(trunc(")); CHECK(has(r.glsl, "R10 = f2i_u(trunc(")); CHECK(has(r.glsl, "min(f2i_u(")); 
+    CHECK(has(r.glsl, "packHalf2x16(vec2(")); CHECK(has(r.glsl, "unpackHalf2x16(R15)")); CHECK(has(r.glsl, "floatBitsToUint(trunc("));
+    CHECK(has(r.glsl, "uint(clamp(int(min(R5, 0x7fffffffu)), 0, 65535))") || has(r.glsl, "uint(clamp(")); CHECK(has(r.glsl, "vec2 h_ = "));
+}
+
+void test_textures() {
+    auto handle = [](Asm& a, int rh, int tex) { a.op(movc(rh, 2, 8 + 2 * tex)).op(mov32i(rh + 1, 0)); };
+    // one program per sampler kind; every one must validate and declare the matching sampler type
+    struct Case { const char* name; uint64_t insn; const char* sampler; const char* call; bool setup_offset; };
+    std::vector<Case> cases = {
+        {"1D", tex_b(0, 8, 4, 0xF, D1, 0), "sampler1D", "texture(tex0, uintBitsToFloat(R8))", false},
+        {"2D array", tex_b(0, 8, 4, 0xF, D2 | ARR, 0), "sampler2DArray", "vec3(uintBitsToFloat(R9), uintBitsToFloat(R10), float(int(R8 & 0xffffu)))", false},
+        {"3D lod level", tex_b(0, 8, 4, 0xF, D3, 3), "sampler3D", "textureLod(tex0, vec3(", false},
+        {"cube", tex_b(0, 8, 4, 0xF, DCUBE, 0), "samplerCube", "texture(tex0, vec3(", false},
+        {"2D bias", tex_b(0, 8, 4, 0xF, D2, 2), "sampler2D", "texture(tex0, vec2(uintBitsToFloat(R8), uintBitsToFloat(R9)), uintBitsToFloat(R5))", false},
+        {"2D lod zero", tex_b(0, 8, 4, 0x3, D2, 1), "sampler2D", "textureLod(tex0, vec2(uintBitsToFloat(R8), uintBitsToFloat(R9)), 0.0)", false},
+        {"2D offset", tex_b(0, 8, 4, 0xF, D2, 0, true), "sampler2D", "textureOffset(tex0, vec2(uintBitsToFloat(R8), uintBitsToFloat(R9)), ivec2(1, -2))", true},
+        {"2D shadow", tex_b(0, 8, 4, 0x1, D2, 0, false, true), "sampler2DShadow", "texture(tex0, vec3(uintBitsToFloat(R8), uintBitsToFloat(R9), uintBitsToFloat(R5)))", false},
+        {"2D array shadow", tex_b(0, 8, 4, 0x1, D2 | ARR, 0, false, true), "sampler2DArrayShadow", "vec4(", false},
+        {"cube shadow", tex_b(0, 8, 4, 0x1, DCUBE, 0, false, true), "samplerCubeShadow", "vec4(", false},
+        {"texel fetch", tld_b(0, 8, 4, 0xF, D2, false, true), "sampler2D", "texelFetch(tex0, ivec2(int(R8), int(R9)), int(R5))", false},
+        {"texel fetch 3D", tld_b(0, 8, 4, 0xF, D3, false, false), "sampler3D", "texelFetch(tex0, ivec3(int(R8), int(R9), int(R10)), 0)", false},
+        {"multisample fetch", tld_b(0, 8, 4, 0xF, D2, true, false), "sampler2DMS", "texelFetch(tex0, ivec2(int(R8), int(R9)), int(R5))", false},
+        {"gather", tld4_b(0, 8, 4, 0xF, D2, 2), "sampler2D", "textureGather(tex0, vec2(uintBitsToFloat(R8), uintBitsToFloat(R9)), 2)", false},
+        {"gather shadow", tld4_b(0, 8, 4, 0xF, D2, 0, false, true), "sampler2DShadow", "textureGather(tex0, vec2(uintBitsToFloat(R8), uintBitsToFloat(R9)), uintBitsToFloat(R5))", false},
+        {"gather offset", tld4_b(0, 8, 4, 0xF, D2, 1, true), "sampler2D", "textureGatherOffset(", true},
+        {"immediate handle", tex_i(0, 8, 9, 0xF, D2, 14), "sampler2D", "texture(tex0, vec2(", false},
+    };
+    for (const Case& c : cases) {
+        Asm a = prelude_fs();
+        a.op(mov32i(8, 0x3f000000)).op(mov32i(9, 0x3e800000)).op(mov32i(10, 0x3f000000));
+        handle(a, 4, 3);
+        if (c.setup_offset) a.op(mov32i(5, 0xe1));          // offsets (x, y) = (1, -2): nibbles 0x1 and 0xe
+        else a.op(mov32i(5, 0x3f000000));
+        a.op(c.insn).op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", c.name);
+        std::string decl = std::string("uniform ") + c.sampler + " tex0;";
+        if (!has(r.glsl, decl.c_str())) { std::fprintf(stderr, "%s: missing '%s'\n", c.name, decl.c_str()); g_failures++; }
+        if (!has(r.glsl, c.call)) { std::fprintf(stderr, "%s: missing '%s'\n", c.name, c.call); g_failures++; }
+        CHECK(r.out.textures.size() == 1);
+    }
+    // TXQ: with a bindless handle in Ra (lod in Ra + 1) and with an immediate handle word; the sampler type follows the other uses of the handle
+    {
+        Asm a = prelude_fs();
+        a.op(movc(4, 2, 14)).op(mov32i(5, 0)).op(txq_b(12, 4, 0xF)).op(txq_i(16, RZ_, 0x3, 14)).op(mov32i(8, 0)).op(mov32i(9, 0)).op(mov32i(10, 0)).op(mov32i(11, 0)).op(tex_b(0, 8, 4, 0xF, D3, 0)).op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "TXQ");
+        CHECK(has(r.glsl, "textureSize(tex0, int(R5))")); CHECK(has(r.glsl, "textureQueryLevels(tex0)")); CHECK(has(r.glsl, "uniform sampler3D tex0;")); CHECK(!has(r.glsl, "tex1"));
+        CHECK(r.out.textures.size() == 1);
+    }
+    // a separate texture / sampler pair: the handle is Rt | Rs (c[2] words 0x5a and 0x15a)
+    {
+        Asm a = prelude_fs();
+        a.op(movc(4, 2, 0x5a)).op(mov32i(5, 0)).op(lop_or_c(4, 4, 2, 0x15a + 2)).op(mov32i(8, 0)).op(mov32i(9, 0)).op(tex_b(0, 8, 4, 0xF, D2, 0)).op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "separate texture and sampler");
+        CHECK(r.out.textures.size() == 1 && r.out.textures[0].index == 0 && r.out.textures[0].sampler_index == 1);
+    }
+    // handles that survive a MOV copy and a branch merge are tracked; a handle of unknown origin is reported
+    {
+        Asm a = prelude_fs();
+        a.op(movc(4, 2, 14)).op(mov32i(5, 0)).op(mov_r(6, 4)).op(mov_r(7, 5)).op(movc(9, 3, 0)).op(isetp_r(0, 9, RZ_, NE, false)).br(bra_(pr(0)), "go")
+         .op(mov32i(8, 0)).label("go").op(mov32i(10, 0)).op(tex_b(0, 10, 6, 0xF, D2, 1)).op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "handle through copies and a join");
+        Asm b = prelude_fs();
+        b.op(movc(4, 3, 0)).op(mov32i(8, 0)).op(tex_b(0, 8, 4, 0xF, D2, 0)).op(exit_());
+        Tr rb = tr(b.done());
+        CHECK(!rb.ok); CHECK(has(rb.err, "does not come from the c[2] texture-handle table"));
+        Asm c = prelude_fs();
+        c.op(movc(4, 2, 14)).op(movc(9, 3, 0)).op(isetp_r(0, 9, RZ_, NE, false)).br(bra_(pr(0)), "go").op(movc(4, 2, 16)).label("go").op(mov32i(8, 0)).op(tex_b(0, 8, 4, 0xF, D2, 0)).op(exit_());
+        Tr rc = tr(c.done());
+        CHECK(!rc.ok);                                                         // two different handles reach the fetch
+    }
+}
+
+void test_memory_and_compute() {
+    // local memory (spills) and indexed constant-buffer reads
+    {
+        Asm a = prelude_fs();
+        a.op(mov32i(4, 0x3f000000)).op(stl(RZ_, 8, 4)).op(mov32i(4, 0)).op(ldl(0, RZ_, 8)).op(mov32i(6, 16)).op(ldc(1, 6, 3, 4)).op(stl(6, 0, 1)).op(ldl(2, 6, 0)).op(exit_());
+        Tr r = tr(a.done());
+        CHECK_GLSL(r, "frag", "local memory and LDC");
+        CHECK(has(r.glsl, "lmem[2] = R4;")); CHECK(has(r.glsl, "R0 = lmem[2];")); CHECK(has(r.glsl, "uint lmem[1024];")); CHECK(has(r.glsl, "cb0.v[(ca_ + 0u) >> 4u]"));
+        CHECK(r.out.ubo_vec4[0] == 4096);
+    }
+    // compute: workgroup ids, an image store and a size query of the same image
+    {
+        Asm a;
+        uint64_t sust = 0xEB20000000000000ull | (10ull << 32) | (0xFull << 20) | Rc_(7) | Ra_(4) | Rd_(0) | PT;
+        a.op(movc(7, 2, 8 + 2 * 32)).op(mov32i(1, 0)).op(txq_i(8, RZ_, 7, 8 + 2 * 32)).op(s2r(4, 0x21)).op(s2r(5, 0x26)).op(s2r(6, 0x27)).op(mov32i(0, 0x3f800000)).op(mov32i(2, 0)).op(mov32i(3, 0x3f800000)).op(sust).op(exit_());
+        Tr r = tr(a.done(), 5, true);
+        CHECK_GLSL(r, "comp", "compute");
+        CHECK(has(r.glsl, "layout(local_size_x = 2, local_size_y = 3, local_size_z = 4) in;")); CHECK(has(r.glsl, "gl_LocalInvocationID.x")); CHECK(has(r.glsl, "gl_WorkGroupID.y"));
+        CHECK(has(r.glsl, "imageStore(img0, ivec3(")); CHECK(has(r.glsl, "imageSize(img0)")); CHECK(has(r.glsl, "image3D img0"));
+        CHECK(r.out.stage == NVN_SHADER_STAGE_COMPUTE);
+    }
+    // special registers outside compute are rejected
+    {
+        Tr r = tr({s2r(4, 0x21), exit_()}); CHECK(!r.ok); CHECK(has(r.err, "compute special register"));
+    }
+}
+
+void run_translator_tests() {
+    test_control_flow();
+    test_integer_ops();
+    test_conversions();
+    test_textures();
+    test_memory_and_compute();
+}
+
 } // namespace
 
 int main() {
+    run_translator_tests();                                                         // needs no GPU
     std::string why;
-    if (!gpu_available(why)) { std::printf("SKIP: no OpenGL 4.5 context (%s)\n", why.c_str()); return 77; }
+    if (!gpu_available(why)) { std::printf("SKIP (GPU part): no OpenGL 4.5 context (%s)\n", why.c_str()); return g_failures ? 1 : 0; }
     Guest g(nullptr);
     test_translate_errors(g);
     Rig r(g);
@@ -181,6 +555,68 @@ int main() {
     CHECK(near4(px(img, W, 28, 28), {0, 255, 0, 255}));       // u > .5, v < .5 -> texel (1,0) green
     CHECK(near4(px(img, W, 4, 4), {0, 0, 255, 255}));         // u < .5, v > .5 -> texel (0,1) blue
     CHECK(near4(px(img, W, 28, 4), {255, 255, 255, 255}));    // texel (1,1) white
+
+    // texel fetch and size query through the same handle table: texel (1, 0) is green; width 2, height 2 -> (0.5, 0.25)
+    {
+        auto run_tex = [&](const std::vector<uint64_t>& code) {
+            Shader fs = build(g, 2, 5, code, 0xF, 0);
+            return draw(r.program(fs.data, fs.control), [&] {
+                g.call("nvnCommandBufferSetTexturePool", {r.cb, tpool}); g.call("nvnCommandBufferSetSamplerPool", {r.cb, spool});
+                g.call("nvnCommandBufferBindTexture", {r.cb, NVN_SHADER_STAGE_FRAGMENT, 3, handle});
+            });
+        };
+        Asm f;
+        f.op(movc(10, 2, 14)).op(mov32i(11, 0)).op(mov32i(4, 1)).op(mov32i(5, 0)).op(tld_b(0, 4, 10, 0xF, D2, false, false)).op(exit_());
+        CHECK(near4(px(run_tex(f.done()), W, 8, 8), {0, 255, 0, 255}));
+        Asm q;
+        q.op(movc(10, 2, 14)).op(mov32i(11, 0)).op(txq_b(4, 10, 3)).op(i2f_r(0, 4, 2, false)).op(i2f_r(1, 5, 2, false)).op(fmul32i(0, 0, 0.25f)).op(fmul32i(1, 1, 0.125f))
+         .op(mov32i(2, 0)).op(mov32i(3, 0x3f800000)).op(exit_());
+        CHECK(near4(px(run_tex(q.done()), W, 8, 8), {128, 64, 0, 255}));
+    }
+
+    // ---- general control flow and integer ALU, executed: results computed by hand -------------------------------------------------------------------
+    {
+        auto run = [&](const std::vector<uint64_t>& code, uint32_t uniform0) {
+            Shader fs = build(g, 2, 5, code, 0xF, 0);
+            uint32_t words[4] = {uniform0, 0, 0, 0};
+            uint64_t ubuf = r.buffer(words, 16);
+            return draw(r.program(fs.data, fs.control), [&] { g.call("nvnCommandBufferBindUniformBuffer", {r.cb, NVN_SHADER_STAGE_FRAGMENT, 0, r.addr(ubuf), 16}); });
+        };
+        // if / else (SSY, @P BRA, SYNC): uniform != 0 takes the "then" arm (R0 = 1.0), 0 the "else" arm (R0 = 0.5)
+        Asm a = prelude_fs();
+        a.op(movc(5, 3, 0)).op(isetp_r(0, 5, RZ_, NE, false)).br(ssy_(), "join").br(bra_(pr(0)), "then")
+         .op(mov32i(0, 0x3f000000)).op(sync_()).label("then").op(mov32i(0, 0x3f800000)).op(sync_()).label("join").op(exit_());
+        CHECK(near4(px(run(a.done(), 1), W, 8, 8), {255, 0, 0, 255}));
+        CHECK(near4(px(run(a.done(), 0), W, 8, 8), {128, 0, 0, 255}));
+        // loop with a break: four iterations of R0 += 0.25
+        Asm b = prelude_fs();
+        b.br(pbk_(), "end").label("loop").op(fadd32i(0, 0, 0.25f)).op(iadd32i(1, 1, 1)).op(isetp_i(0, 1, 4, GE, false)).op(brk_(pr(0))).br(bra_(), "loop").label("end")
+         .op(mov32i(1, 0)).op(exit_());
+        CHECK(near4(px(run(b.done(), 0), W, 8, 8), {255, 0, 0, 255}));
+        // loop with continue: iteration 2 skips the add, iteration 4 breaks before it: 0.25 + 0.25
+        Asm c = prelude_fs();
+        c.br(pbk_(), "end").label("head").br(pcnt_(), "cont").op(iadd32i(1, 1, 1)).op(isetp_i(0, 1, 4, GE, false)).op(brk_(pr(0)))
+         .op(isetp_i(1, 1, 2, EQ, false)).op(cont_(pr(1))).op(fadd32i(0, 0, 0.25f)).label("cont").br(bra_(), "head").label("end").op(mov32i(1, 0)).op(exit_());
+        CHECK(near4(px(run(c.done(), 0), W, 8, 8), {128, 0, 0, 255}));
+        // predicated exit: uniform != 0 leaves with the early colour, otherwise the later write wins
+        Asm d = prelude_fs();
+        d.op(movc(5, 3, 0)).op(isetp_r(0, 5, RZ_, NE, false)).op(mov32i(0, 0x3f000000)).op(exitp(pr(0))).op(mov32i(0, 0x3f800000)).op(exit_());
+        CHECK(near4(px(run(d.done(), 1), W, 8, 8), {128, 0, 0, 255}));
+        CHECK(near4(px(run(d.done(), 0), W, 8, 8), {255, 0, 0, 255}));
+        // integer chain: 32-bit multiply from XMAD, LOP3, BFE, funnel shift, popcount, spill through local memory; each result / 255 -> one channel
+        uint32_t va = 0x12345, vb = 0x6789, lo = (va * vb) & 0xff;
+        Asm e;
+        e.op(mov32i(4, va)).op(mov32i(5, vb))
+         .op(xmad_r(6, 4, 5, RZ_, 0)).op(xmad_r(7, 4, 5, RZ_, XM_MRG | XM_H1B)).op(xmad_r(6, 4, 7, 6, XM_H1A | XM_H1B | XM_PSL | XM_CBCC)).op(lop_i(17, 6, 0xff, 0))
+         .op(mov32i(8, 0xff)).op(mov32i(9, 0x0f)).op(mov32i(10, 0x03)).op(lop3_r(11, 8, 9, 10, 0x96)).op(mov32i(13, 0x404)).op(bfe_r(12, 11, 13, false))
+         .op(mov32i(14, 0x80000001u)).op(mov32i(16, 1)).op(shf_lr(15, 14, 16, 14, (1ull << 50) | (1ull << 48)))
+         .op(mov32i(18, 0xf0f0f0f0u)).op(popc_r(19, 18))
+         .op(stl(RZ_, 8, 12)).op(mov32i(12, 0)).op(ldl(12, RZ_, 8))
+         .op(i2f_r(0, 17, 2, false)).op(i2f_r(1, 12, 2, false)).op(i2f_r(2, 15, 2, false)).op(i2f_r(21, 19, 2, false)).op(mov32i(3, 0x3f800000))
+         .op(fmul32i(0, 0, 1.0f / 255)).op(fmul32i(1, 1, 1.0f / 255)).op(fmul32i(2, 2, 1.0f / 255)).op(fmul32i(21, 21, 1.0f / 255))
+         .op(fadd_r(3, 3, 21)).op(exit_());                                          // alpha = 1 + popcount/255, clamped by the RT format to 1
+        CHECK(near4(px(run(e.done(), 0), W, 8, 8), {int(lo), 15, 3, 255}));
+    }
 
     // a handle naming an unregistered descriptor must not crash the draw
     uint64_t missing = g.call("nvnDeviceGetTextureHandle", {r.dev, 9, 2});     // descriptor 9 was never registered

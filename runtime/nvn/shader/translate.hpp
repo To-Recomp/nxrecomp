@@ -9,3 +9,8 @@ namespace nxrt::nvn {
 bool translate_maxwell(const uint8_t* guest_mem, const ShaderSource& src, StageGlsl& out, std::string& error);
 
 } // namespace nxrt::nvn
+
+namespace nxrt::nvn {
+// One line per 64-bit word of the shader code (pc, raw word, decoded form); for tools/debugging.
+bool disassemble_maxwell(const uint8_t* guest_mem, const ShaderSource& src, std::string& out, std::string& error);
+}
