@@ -46,6 +46,15 @@ const GeneratedProgram& nxrt_generated_program();
 // Returns when the callee returns (generated code uses it exactly like a direct call).
 void nxrt_dispatch(nxrt::Ctx& c, uint64_t target);
 
+namespace nxrt {
+// Thrown (host exception) by nxrt_dispatch when guest code branches to an address inside translated code that is not a function entry: the guest C++ unwinder
+// installing a context at a landing pad. Generated functions that own landing pads catch it, check that the restored guest sp lies in their frame
+// and resume there; every other frame lets it pass. The guest registers are already those of the pad when it is thrown.
+struct LandingPad { uint64_t target; uint64_t lr; };
+} // namespace nxrt
+// A function resumed at an address it does not own: a translation gap. Must abort with a message.
+[[noreturn]] void nxrt_bad_landing_pad(nxrt::Ctx& c, uint64_t target);
+
 // `svc #imm`: Horizon supervisor call. Number in imm, arguments in x0..x7, results in x0..x7.
 void nxrt_svc(nxrt::Ctx& c, uint32_t imm);
 

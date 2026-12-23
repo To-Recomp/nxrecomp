@@ -10,7 +10,7 @@
 
 namespace nxa {
 
-enum class Origin : uint8_t { Entry, DynSym, BlTarget, PointerTable, CodeAddress, TailCall, PrologueScan, GapScan, NumOrigins };
+enum class Origin : uint8_t { Entry, DynSym, BlTarget, PointerTable, CodeAddress, TailCall, PrologueScan, GapScan, Eh, NumOrigins };
 const char* origin_name(Origin o);
 
 struct Module {
@@ -34,6 +34,7 @@ struct Function {
     std::vector<uint64_t> pcs;                              // reachable instruction addresses, sorted
     std::map<uint64_t, std::vector<uint64_t>> tables;       // `br` pc -> jump table targets (intra-function)
     std::set<uint64_t> indirect_tail;                       // `br` pcs that are indirect tail calls
+    std::vector<uint64_t> pads;                             // C++ landing pads inside this function (reached by the guest unwinder through an indirect branch)
     bool noreturn = false;
 };
 
@@ -44,11 +45,14 @@ struct Stats {
     size_t undecodable_reached = 0;
     size_t trap_words = 0;        // reached 0xe7ffdefe words (Nintendo SDK unimplemented-function traps)
     size_t relocs = 0;
+    size_t eh_fdes = 0, eh_pads = 0, eh_pads_lost = 0;   // FDEs read, landing pads recorded, pads that no function contains
 };
 
 struct Program {
     std::vector<Module> mods;
     std::vector<Export> exports;
+    std::set<uint64_t> eh_fdes;                  // pc_begin of every FDE (.eh_frame_hdr of every module)
+    std::multimap<uint64_t, uint64_t> eh_pads;   // FDE pc_begin -> landing pad address
     std::map<uint64_t, std::string> got_names;   // GOT slot address -> symbol name (from the dynamic relocations)
     std::vector<Function> fns;                 // sorted by entry
     std::map<uint64_t, size_t> by_entry;

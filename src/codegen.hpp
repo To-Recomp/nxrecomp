@@ -12,6 +12,7 @@ struct FnEnv {
     const std::vector<uint64_t>* pcs = nullptr;                          // sorted instruction addresses
     const std::map<uint64_t, std::vector<uint64_t>>* tables = nullptr;   // br pc -> targets
     const std::set<uint64_t>* indirect_tail = nullptr;
+    const std::vector<uint64_t>* pads = nullptr;                         // C++ landing pads inside the function (entered by the guest unwinder)
     std::function<bool(uint64_t)> is_entry;                              // known generated function entry
     std::function<bool(uint64_t, uint32_t&)> fetch;                      // instruction word at address
     std::function<bool(uint64_t)> is_noreturn;                           // callee never returns

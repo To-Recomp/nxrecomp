@@ -14,6 +14,10 @@ void nxrt_svc(Ctx& c, uint32_t imm) { KThread* t = thread_of(c); t->proc->svc(*t
     proc_of(c).fatal("undefined/untranslated instruction 0x%08x at 0x%" PRIx64, word, pc);
 }
 
+[[noreturn]] void nxrt_bad_landing_pad(Ctx& c, uint64_t target) {
+    proc_of(c).fatal("a function was resumed at 0x%" PRIx64 ", which is not one of its landing pads", target);
+}
+
 [[noreturn]] void nxrt_brk(Ctx& c, uint32_t imm) {
     proc_of(c).fatal("guest executed brk/hlt #0x%x (lr=0x%" PRIx64 ", sp=0x%" PRIx64 "): the game aborted", imm, c.x[30], c.sp);
 }

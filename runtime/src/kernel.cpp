@@ -208,8 +208,8 @@ void Process::call(Ctx& c, uint64_t target) {
             if (target >= m.code_begin && target < m.code_end) {
                 GuestFn fn = (target & 3) ? nullptr : m.dispatch[(target - m.code_begin) >> 2];
                 if (fn) { fn(c); return; }
-                fatal("indirect branch/call to 0x%" PRIx64 " (%s+0x%" PRIx64 "): not a translated function entry (lr=0x%" PRIx64 ")",
-                      target, m.name, target - m.base, c.x[30]);
+                if (!(target & 3)) throw LandingPad{target, c.x[30]};      // the guest C++ unwinder entering a landing pad; the function that owns it catches this
+                fatal("indirect branch/call to 0x%" PRIx64 " (%s+0x%" PRIx64 "): misaligned target (lr=0x%" PRIx64 ")", target, m.name, target - m.base, c.x[30]);
             }
         }
     }
@@ -272,6 +272,9 @@ void Process::thread_main(KThread* t) {
         if (!terminating_) call(t->ctx, t->entry);
     } catch (ThreadExit&) {
     } catch (ProcessExit&) {
+    } catch (const LandingPad& lp) {
+        fatal("indirect branch/call to 0x%" PRIx64 ": not a translated function entry and no active function owns it as a C++ landing pad (lr=0x%" PRIx64 ", sp=0x%" PRIx64 ")",
+              lp.target, lp.lr, t->ctx.sp);
     }
     int live;
     {

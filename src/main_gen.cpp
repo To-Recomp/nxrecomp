@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
     for (size_t o = 0; o < size_t(nxa::Origin::NumOrigins); ++o) std::printf(" %s=%zu", nxa::origin_name(nxa::Origin(o)), st.by_origin[o]);
     std::printf("\n  text words %zu, reached %zu, unreached %zu; emitted instructions %zu (duplication x%.3f)\n", st.text_words, st.insns_unique, st.text_words_unreached, st.insns_total, st.insns_unique ? double(st.insns_total) / double(st.insns_unique) : 0.0);
     std::printf("  jump tables %zu (%zu targets), indirect tail calls %zu, indirect calls %zu, undecodable reached %zu, SDK trap words %zu\n", st.jump_tables, st.jump_table_targets, st.indirect_tail_calls, st.indirect_calls, st.undecodable_reached, st.trap_words);
+    std::printf("  exception tables: %zu FDEs, %zu landing pads in generated functions, %zu pads outside any function\n", st.eh_fdes, st.eh_pads, st.eh_pads_lost);
     size_t nr = 0; for (auto& f : prog.fns) nr += f.noreturn;
     std::printf("  noreturn functions %zu\n", nr);
 
@@ -193,7 +194,7 @@ int main(int argc, char** argv) {
             acc += f.pcs.size();
         }
         const size_t fi = is_dyn(f) ? nmain + fidx_nro : fidx;
-        env.pcs = &f.pcs; env.tables = &f.tables; env.indirect_tail = &f.indirect_tail;
+        env.pcs = &f.pcs; env.tables = &f.tables; env.indirect_tail = &f.indirect_tail; env.pads = &f.pads;
         env.called = &called[fi];
         bodies[fi] += nxg::emit_function(env, f.entry);
         defined[fi].insert(f.entry);
