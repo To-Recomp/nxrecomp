@@ -714,7 +714,7 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
         for (const StageGlsl& sg : s.prog[st]->glsl) {
             if (sg.stage != st) continue;
             for (size_t k = 0; k < sg.textures.size(); k++) {
-                uint32_t unit = st * 32 + uint32_t(k);
+                uint32_t unit = st * 16 + uint32_t(k);
                 const TextureBinding& tb = sg.textures[k];
                 if (tb.index >= 128 || (tb.sampler_index != 0xFFFFFFFFu && tb.sampler_index >= 128)) die("texture binding index %u/%u out of range", tb.index, tb.sampler_index);
                 uint64_t h = s.tex_handle[st][tb.index] | (tb.sampler_index == 0xFFFFFFFFu ? 0 : s.samp_handle[st][tb.sampler_index]);

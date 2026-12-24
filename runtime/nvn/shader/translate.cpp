@@ -1869,7 +1869,7 @@ std::string Translator::assemble() {
     for (const std::string& e : exts_) s += "#extension " + e + " : require\n";
     if (uses_layer_) s += "#extension GL_ARB_shader_viewport_layer_array : require\n";
     bool fs = sph_.stage == kStageFragment, cs = sph_.stage == kStageCompute;
-    int tex_base = cs ? 0 : fs ? 32 : 0;                          // 32 texture units per stage (NVN's limit); uniform buffers: 16 per stage
+    int tex_base = cs ? 0 : fs ? 16 : 0, tex_limit = fs ? 32 : 16;  // texture units: vertex 0..15, fragment 16..47 (a fragment shader may sample 32 textures; NVN's limit); uniform buffers: 16 per stage
     int stage_unit = cs ? 0 : fs ? 16 : 0;                        // compute has no runtime counterpart yet: units from 0
     if (cs) s += fmt("layout(local_size_x = %u, local_size_y = %u, local_size_z = %u) in;\n", local_size_[0], local_size_[1], local_size_[2]);
     else if (!fs) {
@@ -1892,7 +1892,7 @@ std::string Translator::assemble() {
     int unit = 0;
     for (size_t k = 0; k < texs_.size(); k++) {
         if (!texs_[k].used) continue;
-        if (unit >= 32) fail("more than 32 textures in one shader stage");
+        if (unit >= tex_limit) fail("more than %d textures in one shader stage", tex_limit);
         s += fmt("layout(binding = %d) uniform %s tex%zu;\n", tex_base + unit, sampler_type(texs_[k].kind).c_str(), k);
         const TexEnt& t = texs_[k];
         // The driver's c[2] table holds 41 combined-texture slots before the separate-texture slots (observed in every shipped shader: the first separate
