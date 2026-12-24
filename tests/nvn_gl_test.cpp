@@ -170,6 +170,16 @@ int main() {
         g.call("nvnCommandBufferSetRenderTargets", {cb, 1, arr, 0, 0, 0});
     };
 
+    {   // A title makes thousands of buffers per frame and rarely finalizes them: they must not pile up as host objects.
+        uint64_t bb = g.alloc(kSizeBufferBuilder);
+        g.call("nvnBufferBuilderSetDevice", {bb, dev}); g.call("nvnBufferBuilderSetDefaults", {bb}); g.call("nvnBufferBuilderSetStorage", {bb, pool, 0x2000, 256});
+        const size_t before = g.n->live_objects();
+        uint64_t slots = g.alloc(1000 * kSizeBuffer, 8), last = 0;
+        for (int i = 0; i < 1000; i++) { last = slots + uint64_t(i) * kSizeBuffer; CHECK_EQ(g.call("nvnBufferInitialize", {last, bb}), 1ull); }
+        CHECK_EQ(g.n->live_objects(), before);
+        CHECK_EQ(g.call("nvnBufferGetAddress", {last}), pmem + 0x2000); CHECK_EQ(g.call("nvnBufferGetSize", {last}), 256ull); CHECK_EQ(g.call("nvnBufferGetMemoryOffset", {last}), 0x2000ull);
+        CHECK_EQ(g.call("nvnBufferGetMemoryPool", {last}), pool);
+    }
     constexpr int W = 64, H = 64;
     uint64_t rt = make_texture(NVN_TEXTURE_TARGET_2D, W, H, 1, NVN_FORMAT_RGBA8, 1, 0);
     {   // clear: 0.2,0.4,0.6,1.0 -> 51,102,153,255 (x255 is exact)

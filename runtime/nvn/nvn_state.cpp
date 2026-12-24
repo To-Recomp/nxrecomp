@@ -1,4 +1,5 @@
 // Per-process NVN state, the function table, nvnBootstrapLoader and install().
+#include <typeinfo>
 #include <cstdio>
 #include "nvn_state.hpp"
 #include <cstdarg>
@@ -35,9 +36,25 @@ void Nvn::drop(uint32_t id) {
     std::shared_ptr<HostObj> dead;
     {
         std::lock_guard<std::mutex> lk(om);
-        if (id == 0 || id >= objs.size()) return;
+        if (id == 0 || id >= objs.size() || !objs[id]) return;
         dead = std::move(objs[id]); free_ids.push_back(id);
     }
+}
+
+size_t Nvn::live_objects() {
+    std::lock_guard<std::mutex> lk(om);
+    return objs.size() - 1 - free_ids.size();
+}
+std::string Nvn::describe_objects() {
+    std::map<std::string, size_t> n;
+    size_t live = 0;
+    {
+        std::lock_guard<std::mutex> lk(om);
+        for (auto& o : objs) if (o) { live++; n[typeid(*o).name()]++; }
+    }
+    std::string r = std::to_string(live) + " host objects";
+    for (auto& kv : n) if (kv.second >= 50) r += ", " + std::to_string(kv.second) + " x " + kv.first;
+    return r;
 }
 
 Nvn& nvn_of(Ctx& c) { return thread_of(c)->proc->ext<Nvn>("nvn"); }

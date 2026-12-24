@@ -93,14 +93,14 @@ struct Gpu::State {
     MultisampleData ms{};
     VertexAttribData attr[16]{}; bool attr_on[16]{};
     VertexStreamData stream[16]{};
-    Range vbuf[16]{}; Range ubo[6][16]{};
-    uint64_t tex_handle[6][128]{}, samp_handle[6][128]{};
+    Range vbuf[16]{}; Range ubo[5][16]{};
+    uint64_t tex_handle[5][128]{}, samp_handle[5][128]{};
     std::shared_ptr<ProgramObj> prog[5];
     float vp[16][4]{}; bool vp_set = false; int vp_count = 1;
     int sc[16][4]{}; bool sc_set = false;
     float dr[16][2] = {{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}};     // NVN default depth range
     RT color_rt[8]; int n_color = 0; RT depth_rt;
-    bool logged_binding[6][32] = {};
+    bool logged_binding[5][16] = {};
     std::shared_ptr<TexPool> tex_pool; std::shared_ptr<SamplerPoolObj> samp_pool;
     bool prim_restart = false; uint32_t restart_index = 0;
     float blend_color[4]{}, point_size = 1, line_width = 1, poly_offset[3]{}, alpha_ref = 0;
@@ -714,14 +714,14 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
         for (const StageGlsl& sg : s.prog[st]->glsl) {
             if (sg.stage != st) continue;
             for (size_t k = 0; k < sg.textures.size(); k++) {
-                uint32_t unit = st * 32 + uint32_t(k);
+                uint32_t unit = st * 16 + uint32_t(k);
                 const TextureBinding& tb = sg.textures[k];
                 if (tb.index >= 128 || (tb.sampler_index != 0xFFFFFFFFu && tb.sampler_index >= 128)) die("texture binding index %u/%u out of range", tb.index, tb.sampler_index);
                 uint64_t h = s.tex_handle[st][tb.index] | (tb.sampler_index == 0xFFFFFFFFu ? 0 : s.samp_handle[st][tb.sampler_index]);
                 uint32_t tid = uint32_t(h & 0xFFFFF), sid = uint32_t(h >> 20);
                 std::shared_ptr<TextureObj> tex; ViewDesc view;
                 if (s.tex_pool) { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
-                if (nvn_.cfg.log && !s.logged_binding[st][k & 31]) { s.logged_binding[st][k & 31] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
+                if (nvn_.cfg.log && !s.logged_binding[st][k & 15]) { s.logged_binding[st][k & 15] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
                 if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
                 gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
                 if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : ""); draw_tex_ += b; }
@@ -940,12 +940,12 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindVertexStream: { int i = int(c.u); if (i < 16) std::memcpy(&s.stream[i], c.state, 8); break; }
     case Op::BindProgram: { auto p = std::static_pointer_cast<ProgramObj>(c.o0); for (uint32_t st = 0; st < 5; st++) if (c.u & (1u << st)) s.prog[st] = p; break; }
     case Op::BindVertexBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16) s.vbuf[idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
-    case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 6) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
+    case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 5) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
     case Op::BindStorageBuffers: die("storage buffers (shader storage blocks) are not implemented");
     case Op::BindTextures:
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
-            if (idx >= 128 || c.u >= 6) die("texture binding %u of stage %u out of range", idx, c.u);
+            if (idx >= 128 || c.u >= 5) die("texture binding %u of stage %u out of range", idx, c.u);
             if (nvn_.cfg.log && c.v[i] && bind_logs_++ < 60) std::fprintf(stderr, "[nvn] BindTexture stage %u index %u handle 0x%llx%s\n", c.u, idx, (unsigned long long)c.v[i], c.a[1] ? " (separate)" : "");
             s.tex_handle[c.u][idx] = c.v[i];
             if (!c.a[1]) s.samp_handle[c.u][idx] = 0;              // a combined handle carries its sampler; a separate texture keeps the bound sampler
@@ -954,7 +954,7 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindSamplers:
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
-            if (idx >= 128 || c.u >= 6) die("sampler binding %u of stage %u out of range", idx, c.u);
+            if (idx >= 128 || c.u >= 5) die("sampler binding %u of stage %u out of range", idx, c.u);
             s.samp_handle[c.u][idx] = c.v[i];
         }
         break;
@@ -1139,6 +1139,7 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
             size_t nlists; { std::lock_guard<std::mutex> lk(nvn_.hm); nlists = nvn_.lists.size(); }
             std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %ld MiB, list handles %zu, GL textures retired so far %llu, live views %zu, framebuffers %zu, samplers %zu\n", (unsigned long long)frames_.load(),
                          double(frames_.load() - stats_frames_) / secs, secs, rss_pages * 4096 / (1 << 20), nlists, (unsigned long long)retired_total_.load(), st_->views.size(), st_->fbos.size(), st_->samplers.size());
+            std::fprintf(stderr, "[nvn] stats: %s\n", nvn_.describe_objects().c_str());
             stats_t_ = tnow; stats_frames_ = frames_.load();
         }
     }
