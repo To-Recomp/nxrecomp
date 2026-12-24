@@ -1,5 +1,6 @@
 // GPU worker: context ownership, command playback, textures, presentation. See docs/NVN.md.
 #include "gpu.hpp"
+#include "png.hpp"
 #if defined(__linux__)
 #include <execinfo.h>
 #endif
@@ -99,7 +100,7 @@ struct Gpu::State {
     int sc[16][4]{}; bool sc_set = false;
     float dr[16][2] = {{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}};     // NVN default depth range
     RT color_rt[8]; int n_color = 0; RT depth_rt;
-    bool logged_binding[6][16] = {};
+    bool logged_binding[6][32] = {};
     std::shared_ptr<TexPool> tex_pool; std::shared_ptr<SamplerPoolObj> samp_pool;
     bool prim_restart = false; uint32_t restart_index = 0;
     float blend_color[4]{}, point_size = 1, line_width = 1, poly_offset[3]{}, alpha_ref = 0;
@@ -128,6 +129,7 @@ Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>(
     dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1);   // seconds since start: trace the first frame at or after it
     t_start_ = std::chrono::steady_clock::now();
     if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
+    if (const char* d = std::getenv("NXRT_NVN_DUMP_RT")) dbg_.dump_rt = d;
 }
 Gpu::~Gpu() {
     { std::lock_guard<std::mutex> lk(m_); stop_ = true; }
@@ -712,16 +714,22 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
         for (const StageGlsl& sg : s.prog[st]->glsl) {
             if (sg.stage != st) continue;
             for (size_t k = 0; k < sg.textures.size(); k++) {
-                uint32_t unit = st * 16 + uint32_t(k);
+                uint32_t unit = st * 32 + uint32_t(k);
                 const TextureBinding& tb = sg.textures[k];
                 if (tb.index >= 128 || (tb.sampler_index != 0xFFFFFFFFu && tb.sampler_index >= 128)) die("texture binding index %u/%u out of range", tb.index, tb.sampler_index);
                 uint64_t h = s.tex_handle[st][tb.index] | (tb.sampler_index == 0xFFFFFFFFu ? 0 : s.samp_handle[st][tb.sampler_index]);
                 uint32_t tid = uint32_t(h & 0xFFFFF), sid = uint32_t(h >> 20);
                 std::shared_ptr<TextureObj> tex; ViewDesc view;
                 if (s.tex_pool) { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
-                if (nvn_.cfg.log && !s.logged_binding[st][k & 15]) { s.logged_binding[st][k & 15] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
+                if (nvn_.cfg.log && !s.logged_binding[st][k & 31]) { s.logged_binding[st][k & 31] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
                 if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
                 gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
+                if (!dbg_.dump_rt.empty() && dbg_.trace && cur_draw_active_ && tex->gl && format_info(tex->d.format).is_color() && dumped_tex_.insert(draw_frame_ << 32 ^ tex->id).second) {
+                    std::vector<uint8_t> px(size_t(tex->d.width) * std::max(tex->d.height, 1) * 4);
+                    gl_.glGetTextureImage(tex->gl, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
+                    char name[600]; std::snprintf(name, sizeof name, "%s/f%llu_tex_obj%llu.png", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, (unsigned long long)tex->id);
+                    write_png(name, tex->d.width, std::max(tex->d.height, 1), px.data());
+                }
                 if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : ""); draw_tex_ += b; }
                 SamplerDesc sd; bool ok = false;
                 if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
@@ -908,6 +916,14 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
         if (s.depth_rt.tex) std::fprintf(dbg_.trace, "  depth rt obj %llu fmt 0x%x\n", (unsigned long long)s.depth_rt.tex->id, s.depth_rt.tex->d.format);
         std::fprintf(dbg_.trace, "  depth flags 0x%x func %u stencil a/b %02x %02x | cull %u front %u polymode %u | a2c %d ms %x | alpha func %u ref %g | viewport %g,%g %gx%g%s\n", s.ds.flags, s.ds.depth_func, s.ds.front_a, s.ds.front_b, s.poly.cull, s.poly.front_face, s.poly.mode, int(s.ms.flags & 2), s.ms.flags, s.color.alpha_func, s.alpha_ref, s.vp[0][0], s.vp[0][1], s.vp[0][2], s.vp[0][3], s.sc_set ? " (scissor)" : "");
         std::fflush(dbg_.trace);
+        // NXRT_NVN_DUMP_RT=<dir>: the colour target of every traced draw as <dir>/f<frame>_d<draw>_obj<id>.png (GL row order: bottom row first)
+        if (!dbg_.dump_rt.empty() && s.n_color > 0 && s.color_rt[0].tex && s.color_rt[0].tex->gl && format_info(s.color_rt[0].tex->d.format).is_color()) {
+            const TextureObj& t = *s.color_rt[0].tex;
+            std::vector<uint8_t> px(size_t(t.d.width) * t.d.height * 4);
+            gl_.glGetTextureImage(t.gl, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
+            char name[600]; std::snprintf(name, sizeof name, "%s/f%llu_d%03d_obj%llu.png", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, cur_draw_idx_, (unsigned long long)t.id);
+            write_png(name, t.d.width, t.d.height, px.data());
+        }
     }
     if (!nvn_.cfg.log) return;
     std::fprintf(stderr, "[nvn]   %s mode %u count %d: %u samples passed, rt0 %ux%u fmt 0x%x (obj %llu), blend %d\n", what, mode, count, n,

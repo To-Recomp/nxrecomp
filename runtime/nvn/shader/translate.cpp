@@ -1747,7 +1747,7 @@ void Translator::find_jump_table(const Insn& brx) {
     if (!shl || kind_of(*shl) != 'I' || imm20(shl->w) != 2) fail("BRX at 0x%x: the table index is not scaled by 4", brx.pc);
     int rj = int(bits(shl->w, 8, 8));
     const Insn* mn = back(shl->pc, "Imnmx", rj);
-    if (!mn || kind_of(*mn) != 'I' || bits(mn->w, 39, 3) != 7 || bit(mn->w, 42) || int(bits(mn->w, 8, 8)) != rj) fail("BRX at 0x%x: the table index is not clamped with IMNMX", brx.pc);
+    if (!mn || kind_of(*mn) != 'I' || bits(mn->w, 39, 3) != 7 || bit(mn->w, 42)) fail("BRX at 0x%x: the table index is not clamped with IMNMX", brx.pc);
     int last = (imm20(mn->w) << 12) >> 12;
     if (last < 0 || last > 4096) fail("BRX at 0x%x: jump table of %d entries", brx.pc, last + 1);
     uint32_t first = uint32_t(int32_t(bits(ldc->w, 20, 16) << 16) >> 16) >> 2;
@@ -1869,6 +1869,7 @@ std::string Translator::assemble() {
     for (const std::string& e : exts_) s += "#extension " + e + " : require\n";
     if (uses_layer_) s += "#extension GL_ARB_shader_viewport_layer_array : require\n";
     bool fs = sph_.stage == kStageFragment, cs = sph_.stage == kStageCompute;
+    int tex_base = cs ? 0 : fs ? 32 : 0;                          // 32 texture units per stage (NVN's limit); uniform buffers: 16 per stage
     int stage_unit = cs ? 0 : fs ? 16 : 0;                        // compute has no runtime counterpart yet: units from 0
     if (cs) s += fmt("layout(local_size_x = %u, local_size_y = %u, local_size_z = %u) in;\n", local_size_[0], local_size_[1], local_size_[2]);
     else if (!fs) {
@@ -1891,8 +1892,8 @@ std::string Translator::assemble() {
     int unit = 0;
     for (size_t k = 0; k < texs_.size(); k++) {
         if (!texs_[k].used) continue;
-        if (unit >= 16) fail("more than 16 textures in one shader stage");
-        s += fmt("layout(binding = %d) uniform %s tex%zu;\n", stage_unit + unit, sampler_type(texs_[k].kind).c_str(), k);
+        if (unit >= 32) fail("more than 32 textures in one shader stage");
+        s += fmt("layout(binding = %d) uniform %s tex%zu;\n", tex_base + unit, sampler_type(texs_[k].kind).c_str(), k);
         const TexEnt& t = texs_[k];
         // The driver's c[2] table holds 41 combined-texture slots before the separate-texture slots (observed in every shipped shader: the first separate
         // texture is read at byte 0x20 + 8*41, the first separate sampler at 0x420 + 8*41); bindings from nvnCommandBufferBindSeparate* start there.
