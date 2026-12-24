@@ -1,5 +1,6 @@
 // GPU worker: context ownership, command playback, textures, presentation. See docs/NVN.md.
 #include "gpu.hpp"
+#include "nxrt/hostmem.hpp"
 #include "png.hpp"
 #if defined(__linux__)
 #include <execinfo.h>
@@ -1134,11 +1135,10 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
     if (dbg_.stats) {                                                    // NXRT_NVN_STATS=1: one line every 30 s
         auto tnow = std::chrono::steady_clock::now();
         if (tnow - stats_t_ >= std::chrono::seconds(30)) {
-            long rss_pages = 0; if (FILE* sm = std::fopen("/proc/self/statm", "r")) { long a; if (std::fscanf(sm, "%ld %ld", &a, &rss_pages) != 2) rss_pages = 0; std::fclose(sm); }
             double secs = std::chrono::duration<double>(tnow - stats_t_).count();
             size_t nlists; { std::lock_guard<std::mutex> lk(nvn_.hm); nlists = nvn_.lists.size(); }
-            std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %ld MiB, list handles %zu, GL textures retired so far %llu, live views %zu, framebuffers %zu, samplers %zu\n", (unsigned long long)frames_.load(),
-                         double(frames_.load() - stats_frames_) / secs, secs, rss_pages * 4096 / (1 << 20), nlists, (unsigned long long)retired_total_.load(), st_->views.size(), st_->fbos.size(), st_->samplers.size());
+            std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %llu MiB, list handles %zu, GL textures retired so far %llu, live views %zu, framebuffers %zu, samplers %zu\n", (unsigned long long)frames_.load(),
+                         double(frames_.load() - stats_frames_) / secs, secs, (unsigned long long)(host_resident_bytes() >> 20), nlists, (unsigned long long)retired_total_.load(), st_->views.size(), st_->fbos.size(), st_->samplers.size());
             std::fprintf(stderr, "[nvn] stats: %s\n", nvn_.describe_objects().c_str());
             stats_t_ = tnow; stats_frames_ = frames_.load();
         }
