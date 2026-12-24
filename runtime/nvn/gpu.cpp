@@ -495,7 +495,13 @@ uint32_t Gpu::link_program(ProgramObj& p) {
     std::vector<GLuint> shaders;
     for (const StageGlsl& s : p.glsl) {
         GLuint sh = gl_.glCreateShader(stage_type(s.stage));
-        const char* src = s.source.c_str();
+        std::string overridden;                                                         // NXRT_NVN_GLSL_OVERRIDE=<dir>: <dir>/<trace hash>.glsl replaces the translation of that stage (debug aid, see docs/NVN.md)
+        if (const char* od = std::getenv("NXRT_NVN_GLSL_OVERRIDE")) {
+            uint64_t v = 1469598103934665603ull; for (unsigned char ch : s.source) v = (v ^ ch) * 1099511628211ull;
+            char fn[700]; std::snprintf(fn, sizeof fn, "%s/%016llx.glsl", od, (unsigned long long)v);
+            if (FILE* f = std::fopen(fn, "rb")) { char buf[4096]; size_t n; while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) overridden.append(buf, n); std::fclose(f); std::fprintf(stderr, "[nvn] stage %u: using %s\n", s.stage, fn); }
+        }
+        const char* src = overridden.empty() ? s.source.c_str() : overridden.c_str();
         gl_.glShaderSource(sh, 1, &src, nullptr);
         gl_.glCompileShader(sh);
         GLint ok = 0; gl_.glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
@@ -730,6 +736,12 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                     gl_.glGetTextureImage(tex->gl, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
                     char name[600]; std::snprintf(name, sizeof name, "%s/f%llu_tex_obj%llu.png", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, (unsigned long long)tex->id);
                     write_png(name, tex->d.width, std::max(tex->d.height, 1), px.data());
+                    if (std::getenv("NXRT_NVN_DUMP_RT_FLOAT")) {                    // the same texture unclamped, as raw RGBA32F (nx-shader-run reads FILE.rgba32f@WxH)
+                        std::vector<float> fp(size_t(tex->d.width) * std::max(tex->d.height, 1) * 4);
+                        gl_.glGetTextureImage(tex->gl, 0, GL_RGBA, GL_FLOAT, GLsizei(fp.size() * 4), fp.data());
+                        std::snprintf(name, sizeof name, "%s/f%llu_tex_obj%llu.rgba32f", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, (unsigned long long)tex->id);
+                        if (FILE* ff = std::fopen(name, "wb")) { std::fwrite(fp.data(), 4, fp.size(), ff); std::fclose(ff); }
+                    }
                 }
                 if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s view mask 0x%x levels %d+%d layers %d+%d fmt 0x%x swz %d%d%d%d tex-swz %d%d%d%d sampler %s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : "", unsigned(view.set_mask), view.level_min, view.level_count, view.layer_min, view.layer_count, unsigned(view.format), view.swizzle[0], view.swizzle[1], view.swizzle[2], view.swizzle[3], tex->d.swizzle[0], tex->d.swizzle[1], tex->d.swizzle[2], tex->d.swizzle[3], (s.samp_pool && sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) ? "set" : "NONE"); draw_tex_ += b; }
                 SamplerDesc sd; bool ok = false;
@@ -938,6 +950,12 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
             gl_.glGetTextureImage(t.gl, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
             char name[600]; std::snprintf(name, sizeof name, "%s/f%llu_d%03d_obj%llu.png", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, cur_draw_idx_, (unsigned long long)t.id);
             write_png(name, t.d.width, t.d.height, px.data());
+            if (std::getenv("NXRT_NVN_DUMP_RT_FLOAT")) {
+                std::vector<float> fp(size_t(t.d.width) * t.d.height * 4);
+                gl_.glGetTextureImage(t.gl, 0, GL_RGBA, GL_FLOAT, GLsizei(fp.size() * 4), fp.data());
+                std::snprintf(name, sizeof name, "%s/f%llu_d%03d_obj%llu.rgba32f", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, cur_draw_idx_, (unsigned long long)t.id);
+                if (FILE* ff = std::fopen(name, "wb")) { std::fwrite(fp.data(), 4, fp.size(), ff); std::fclose(ff); }
+            }
         }
     }
     if (!nvn_.cfg.log) return;
@@ -1067,11 +1085,11 @@ void Gpu::exec(const Cmd& c) {
         gl_.glClearTexSubImage(id, level, r.x, y, z, r.w, h, d, fmt, type, col);
         t.host_authoritative = true; check_gl("texture clear"); break; }
     case Op::CopyBufferToTexture: copy_buffer_to_texture(c); break;
-    case Op::CopyTextureToBuffer: copy_texture_to_buffer(c); break;
+    case Op::CopyTextureToBuffer: copy_texture_to_buffer(c); st_->upload_cache.clear(); break;
     case Op::CopyTextureToTexture: copy_texture_to_texture(c); break;
-    case Op::CopyBufferToBuffer: std::memmove(mem + c.a[1], mem + c.a[0], c.a[2]); break;
+    case Op::CopyBufferToBuffer: std::memmove(mem + c.a[1], mem + c.a[0], c.a[2]); break;       // guest memory the cached uploads were read from changed
     case Op::ClearBuffer: { uint32_t* p = reinterpret_cast<uint32_t*>(mem + c.a[0]); for (uint64_t i = 0; i < c.a[1] / 4; i++) p[i] = uint32_t(c.a[2]); break; }
-    case Op::UpdateUniformBuffer: std::memcpy(mem + c.a[0] + c.a[1], c.v.data(), c.a[2]); break;
+    case Op::UpdateUniformBuffer: std::memcpy(mem + c.a[0] + c.a[1], c.v.data(), c.a[2]); st_->upload_cache.clear(); break;
     case Op::Downsample: {
         TextureObj& src = static_cast<TextureObj&>(*c.o0); TextureObj& dst = static_cast<TextureObj&>(*c.o1);
         GLuint fb[2]; gl_.glCreateFramebuffers(2, fb);

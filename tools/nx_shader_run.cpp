@@ -5,9 +5,10 @@
 //   nx-shader-run --vs <hash.data> --fs <hash.data> --size WxH [--draw N] [--ubo vs|fs:INDEX:file.bin ...] [--tex UNIT:file.png ...] [--floats vs|fs:INDEX:f0,f1,...]
 //                 -o out.png
 //   --fs-glsl f  use this GLSL (an edited copy of what `nx-shader` prints) instead of the translation of --fs; the uniform buffer sizes still come from --fs
+//   --vs-glsl f  the same for the vertex stage (hand-written: the varyings the fragment shader reads, `layout(location = N) out vec4 i_N`)
 //   --draw N     vertex count of the draw (default 3: the fullscreen triangle the engines use for post-processing)
 //   --ubo        raw bytes of a uniform buffer; --floats gives them as comma separated floats (missing words are zero)
-//   --tex        RGBA8 PNG (as NXRT_NVN_DUMP_RT writes them) or FILE.rgba@WxH (raw RGBA8) bound to the texture unit the translated shader declares (`layout(binding = N)`: fragment shaders start at unit 16)
+//   --tex        RGBA8 PNG (as NXRT_NVN_DUMP_RT writes them), FILE.rgba@WxH (raw RGBA8) or FILE.rgba32f@WxH (raw floats, NXRT_NVN_DUMP_RT_FLOAT=1) bound to the texture unit the translated shader declares (`layout(binding = N)`: fragment shaders start at unit 16)
 //   -o           the colour target, RGBA8, written bottom row first like NXRT_NVN_DUMP_RT; the centre pixel and the value range are printed
 #include "../runtime/nvn/shader/translate.hpp"
 #include "../runtime/nvn/gl_api.hpp"
@@ -53,7 +54,7 @@ bool read_png(const std::string& path, Png& out);
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string vs_path, fs_path, fs_glsl, out_path = "out.png";
+    std::string vs_path, fs_path, fs_glsl, vs_glsl, out_path = "out.png";
     int W = 64, H = 64, count = 3;
     struct Buf { bool fragment; int index; std::vector<uint8_t> bytes; };
     std::vector<Buf> bufs;
@@ -64,6 +65,7 @@ int main(int argc, char** argv) {
         if (a == "--vs") vs_path = next();
         else if (a == "--fs") fs_path = next();
         else if (a == "--fs-glsl") fs_glsl = next();
+        else if (a == "--vs-glsl") vs_glsl = next();
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &W, &H);
         else if (a == "--draw") count = std::atoi(next().c_str());
         else if (a == "-o") out_path = next();
@@ -88,6 +90,7 @@ int main(int argc, char** argv) {
     if (!translate_pair(fs_path, fs, err)) { std::fprintf(stderr, "fragment shader: %s\n", err.c_str()); return 1; }
 
     if (!fs_glsl.empty()) { std::vector<uint8_t> g; if (!slurp(fs_glsl, g)) { std::fprintf(stderr, "cannot read %s\n", fs_glsl.c_str()); return 2; } fs.source.assign(g.begin(), g.end()); }   // a hand-edited copy of the translation (nx-shader prints it)
+    if (!vs_glsl.empty()) { std::vector<uint8_t> g; if (!slurp(vs_glsl, g)) { std::fprintf(stderr, "cannot read %s\n", vs_glsl.c_str()); return 2; } vs.source.assign(g.begin(), g.end()); }   // e.g. a vertex shader that writes the varyings the fragment shader reads
 
     auto ctx = Context::create(err);
     if (!ctx) { std::fprintf(stderr, "no OpenGL 4.5 context: %s\n", err.c_str()); return 77; }
@@ -125,16 +128,22 @@ int main(int argc, char** argv) {
     }
     { GLuint drv = 0; float z32[8] = {}; gl.glCreateBuffers(1, &drv); gl.glNamedBufferStorage(drv, sizeof z32, z32, 0); gl.glBindBufferRange(GL_UNIFORM_BUFFER, 35, drv, 0, sizeof z32); }   // the driver block of alpha-tested shaders: func 0 = always
     for (auto& [unit, path] : texs) {
-        Png p;
-        if (size_t at = path.rfind("@"); at != std::string::npos && path.find(".rgba") != std::string::npos) {      // FILE.rgba@WxH: raw RGBA8, row 0 first
+        Png p; std::vector<float> fl;
+        if (size_t at = path.rfind("@"); at != std::string::npos && path.find(".rgba32f") != std::string::npos) {     // FILE.rgba32f@WxH: raw RGBA32F (NXRT_NVN_DUMP_RT_FLOAT)
+            unsigned w = 0, h = 0; std::sscanf(path.c_str() + at + 1, "%ux%u", &w, &h);
+            std::vector<uint8_t> raw;
+            if (!slurp(path.substr(0, at), raw) || raw.size() != size_t(w) * h * 16) { std::fprintf(stderr, "bad float texture %s\n", path.c_str()); return 2; }
+            fl.resize(raw.size() / 4); std::memcpy(fl.data(), raw.data(), raw.size()); p.w = w; p.h = h;
+        } else if (at != std::string::npos && path.find(".rgba") != std::string::npos) {      // FILE.rgba@WxH: raw RGBA8, row 0 first
             unsigned w = 0, h = 0; std::sscanf(path.c_str() + at + 1, "%ux%u", &w, &h);
             if (!slurp(path.substr(0, at), p.rgba) || p.rgba.size() != size_t(w) * h * 4) { std::fprintf(stderr, "bad raw texture %s\n", path.c_str()); return 2; }
             p.w = w; p.h = h;
         } else if (!read_png(path, p)) { std::fprintf(stderr, "cannot read PNG %s\n", path.c_str()); return 2; }
-        GLuint t = 0; gl.glCreateTextures(GL_TEXTURE_2D, 1, &t); gl.glTextureStorage2D(t, 1, GL_RGBA8, int(p.w), int(p.h));
+        GLuint t = 0; gl.glCreateTextures(GL_TEXTURE_2D, 1, &t); gl.glTextureStorage2D(t, 1, fl.empty() ? GL_RGBA8 : GL_RGBA32F, int(p.w), int(p.h));
         gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        gl.glTextureSubImage2D(t, 0, 0, 0, int(p.w), int(p.h), GL_RGBA, GL_UNSIGNED_BYTE, p.rgba.data());
-        gl.glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST); gl.glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        if (fl.empty()) gl.glTextureSubImage2D(t, 0, 0, 0, int(p.w), int(p.h), GL_RGBA, GL_UNSIGNED_BYTE, p.rgba.data());
+        else gl.glTextureSubImage2D(t, 0, 0, 0, int(p.w), int(p.h), GL_RGBA, GL_FLOAT, fl.data());
+        gl.glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_LINEAR); gl.glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         gl.glTextureParameteri(t, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); gl.glTextureParameteri(t, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         gl.glBindTextureUnit(GLuint(unit), t);
     }
