@@ -1153,9 +1153,9 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
         gl_.glGetTextureImage(id, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
         check_gl("present readback");
     }
-    // The scan-out shows the picture the other way up from memory row 0 in both origin modes: ToS (lower-left) and Tales of Eternia (upper-left,
-    // whose final blit flips v itself) are both upside down without this (see docs/NVN.md).
-    if (wanted) {
+    // Window y = 0 is memory row 0. With an upper-left origin that is the top of the picture; with the (default) lower-left origin
+    // row 0 is the bottom, so the rows are reversed for display (see docs/NVN.md).
+    if (wanted && nvn_.device && nvn_.device->window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) {
         size_t row = size_t(t.d.width) * 4;
         std::vector<uint8_t> tmp(row);
         for (size_t a = 0, b = size_t(t.d.height) - 1; a < b; a++, b--) { std::memcpy(tmp.data(), &px[a * row], row); std::memcpy(&px[a * row], &px[b * row], row); std::memcpy(&px[b * row], tmp.data(), row); }

@@ -50,9 +50,8 @@ Window textures are ordinary render-target textures. `nvnWindowAcquireTexture` h
 `nvnQueuePresentTexture` posts a present task: `glFinish`, read-back as RGBA8, pacing to `interval` x 16.67 ms, then `Presenter::present(Frame)`. The front end implements
 `nxrt::nvn::Presenter` (the run-time's `--screenshot SEC FILE` presenter writes a PNG).
 
-Window origin: window y = 0 is always memory row 0 (`glClipControl` follows `nvnDeviceSetWindowOriginMode`, the depth mode follows `SetDepthMode`). The rows are reversed at
-presentation in both origin modes: Tales of Eternia (upper-left, Unity) comes out upside down otherwise (its final blit flips v itself; the CRIWARE splash was seen upside down
-without the reversal). *(Why the upper-left case needs it is not understood: `glClipControl(UPPER_LEFT)` is applied and `nvn_gl_test` pins its row mapping.)*
+Window origin: window y = 0 is always memory row 0 (`glClipControl` follows `nvnDeviceSetWindowOriginMode`, the depth mode follows `SetDepthMode`). With the default lower-left
+origin the rows are reversed at presentation. Tales of Eternia (upper-left, Unity) shows its title screen, EULA dialog and auto-save notice upright without a reversal (an earlier "reverse in both modes" change only compensated a stale uniform upload that made its final blit skip its own flip).
 
 Device info (`nvnDeviceGetInteger`) answers a Tegra X1 with API 55.15 (values measured on hardware; the SDK 14.3 NVN requires 55.x).
 
