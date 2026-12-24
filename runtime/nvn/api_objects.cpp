@@ -240,11 +240,14 @@ void register_textures(FnTable& t) {
         auto* b = gp<TextureBuilderData>(c, c.x[1]);
         auto o = std::make_shared<TextureObj>();
         o->d = desc_of(*b); if (o->d.levels < 1) o->d.levels = 1;
+        // Unity creates its sampled 2D textures as 3D textures of depth 1 and samples them with 2D instructions (hardware reads layer 0). GL requires the sampler type to match
+        // the texture target, so a 3D texture of depth 1 is a 2D texture here (same block-linear layout).
+        if (o->d.target == NVN_TEXTURE_TARGET_3D && o->d.depth <= 1) o->d.target = NVN_TEXTURE_TARGET_2D;
         o->layout = compute_layout(o->d); o->id = nvn_of(c).next_obj_id++;
         if (b->pool) { o->pool = obj_at<MemPool>(c, b->pool, T_MemoryPool, "nvnTextureInitialize"); o->offset = b->offset; }
         o->packaged = b->packaged; std::memcpy(o->packaged_layout, b->packaged_layout, 8);
         if (b->gl_name) nvn_fatal(c, "nvnTextureBuilderSetGLTextureName (GL interop) is not implemented");
-        if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] TextureInitialize %ux%u fmt 0x%x target %u levels %d flags 0x%x packaged %d size %llu storage 0x%llx\n", o->d.width, o->d.height, o->d.format, o->d.target, o->d.levels, o->d.flags, int(o->packaged), (unsigned long long)o->layout.total, (unsigned long long)o->va());
+        if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] TextureInitialize %ux%ux%d fmt 0x%x target %u levels %d flags 0x%x packaged %d size %llu storage 0x%llx\n", o->d.width, o->d.height, o->d.depth, o->d.format, o->d.target, o->d.levels, o->d.flags, int(o->packaged), (unsigned long long)o->layout.total, (unsigned long long)o->va());
         make_obj(c, c.x[0], T_Texture, o);
         auto* r = gp<StorageRef>(c, c.x[0]); r->pool = b->pool; r->offset = b->offset; r->extra = o->layout.total; c.x[0] = 1; });
     FN("TextureFinalize") { release_obj(c, c.x[0], T_Texture, "nvnTextureFinalize"); });

@@ -734,6 +734,7 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 SamplerDesc sd; bool ok = false;
                 if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
                 gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
+                if (dbg_.trace) { char b[260]; std::snprintf(b, sizeof b, "    sampler id %u: %s min 0x%x mag 0x%x wrap %x/%x/%x lod %g..%g bias %g compare %u/%u aniso %g\n", sid, ok ? "set" : "NONE", sd.min_filter, sd.mag_filter, sd.wrap[0], sd.wrap[1], sd.wrap[2], double(sd.lod_min), double(sd.lod_max), double(sd.lod_bias), sd.compare_mode, sd.compare_func, double(sd.max_aniso)); draw_tex_ += b; }
             }
         }
     }
@@ -916,7 +917,7 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
         std::fprintf(dbg_.trace, "frame %llu draw %d %s mode %u count %d samples %u\n", (unsigned long long)draw_frame_, cur_draw_idx_, what, mode, count, n);
         for (int st = 0; st < 5; st++) if (s.prog[st]) for (const StageGlsl& sg : s.prog[st]->glsl) if (sg.stage == uint32_t(st)) std::fprintf(dbg_.trace, "  stage %d shader %016llx%s\n", st, h(sg.source), sg.alpha_test ? " alpha-test" : "");
         for (int st = 0; st < 5; st++) for (int i = 0; i < 16; i++) if (s.ubo[st][i].size) { std::fprintf(dbg_.trace, "  ubo stage %d #%d addr 0x%llx size %llu first floats:", st, i, (unsigned long long)s.ubo[st][i].addr, (unsigned long long)s.ubo[st][i].size);
-                for (uint64_t w = 0; w < 40 && w * 4 + 4 <= s.ubo[st][i].size; w++) { float f; std::memcpy(&f, mem + s.ubo[st][i].addr + w * 4, 4); std::fprintf(dbg_.trace, " %g", double(f)); }
+                for (uint64_t w = 0; w < 72 && w * 4 + 4 <= s.ubo[st][i].size; w++) { float f; std::memcpy(&f, mem + s.ubo[st][i].addr + w * 4, 4); std::fprintf(dbg_.trace, " %g", double(f)); }
                 std::fputc('\n', dbg_.trace); }
         std::fputs(draw_tex_.c_str(), dbg_.trace);
         for (int i = 0; i < s.n_color; i++) if (s.color_rt[i].tex) std::fprintf(dbg_.trace, "  rt%d obj %llu %ux%u fmt 0x%x blend %d eq 0x%x src %u/%u dst %u/%u mask %x\n", i, (unsigned long long)s.color_rt[i].tex->id, s.color_rt[i].tex->d.width, s.color_rt[i].tex->d.height, s.color_rt[i].tex->d.format, (s.color.blend_enable >> i) & 1, s.blend[i].eq, s.blend[i].src_rgb, s.blend[i].src_a, s.blend[i].dst_rgb, s.blend[i].dst_a, (s.cmask.mask >> (4 * i)) & 0xF);
