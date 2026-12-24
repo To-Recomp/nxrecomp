@@ -5,6 +5,9 @@
 #include "nxrt/nvdrv.hpp"
 #include "nxrt/service_list.hpp"
 #include <algorithm>
+#include <map>
+#include <string_view>
+#include <mutex>
 
 namespace nxrt {
 
@@ -138,6 +141,36 @@ private:
     std::shared_ptr<KReadableEvent> events_[2];
 };
 
+// ---- /dev/nvhost-ctrl ---------------------------------------------------------------------------------------
+// Syncpoints and fence events. The NVN layer completes every submission before it returns, so a fence is always reached: reads report a count
+// no threshold exceeds, waits return at once, and the fence events the game registers are signalled when asked for.
+class NvCtrlDevice : public NvDevice {
+public:
+    explicit NvCtrlDevice(Process& p) : NvDevice(p, "/dev/nvhost-ctrl") {}
+    uint32_t ioctl(const NvIoctl& io, uint8_t* d, size_t n, uint8_t*, size_t) override {
+        if (io.type != 0) return unsupported(io);
+        switch (io.nr) {
+        case 0x14: case 0x1A: wr<uint32_t>(d, 4, 0x7FFFFFFF); return nv::Success;            // SYNCPT_READ / READ_MAX {u32 id; u32 value}
+        case 0x15: return nv::Success;                                                        // SYNCPT_INCR {u32 id}
+        case 0x16: return nv::Success;                                                        // SYNCPT_WAIT {id, threshold, timeout}
+        case 0x19: wr<uint32_t>(d, 12, rd<uint32_t>(d, 4)); return nv::Success;              // SYNCPT_WAITEX {id, threshold, timeout, value}
+        case 0x1B: if (n >= 192) std::memset(d + 128, 0, 64); return nv::NotSupported;       // GET_CONFIG {name[64]; key[64]; value[64]}: no setting is defined
+        case 0x1C: case 0x1F: case 0x20: return nv::Success;                                  // EVENT_SIGNAL / REGISTER / UNREGISTER {u32 id}
+        case 0x1D: case 0x1E: return nv::Success;                                             // EVENT_WAIT / EVENT_WAIT_ASYNC {fence id, fence value, timeout, value}: the fence is already reached
+        default: return unsupported(io);
+        }
+    }
+    std::shared_ptr<KReadableEvent> query_event(uint32_t id) override {
+        std::lock_guard<std::mutex> lk(m_);
+        auto& e = events_[id];
+        if (!e) { e = proc.new_event(); e->signal(); }
+        return e;
+    }
+private:
+    std::mutex m_;
+    std::map<uint32_t, std::shared_ptr<KReadableEvent>> events_;
+};
+
 // ---- /dev/nvhost-as-gpu ---------------------------------------------------------------------------------------
 // GPU virtual address space: first-fit allocator over [0x20000000, 2^37); buffers mapped from nvmap handles are
 // recorded in NvState::gpu_maps (gpu va -> guest memory) for the NVN layer.
@@ -204,6 +237,7 @@ public:
         NvState& st = nv_state(proc);
         std::lock_guard<std::mutex> lk(st.mtx);
         syncpoint_ = st.next_syncpoint++;
+        video_ = path != std::string_view("/dev/nvhost-gpu");
         err_ = p.new_event();
     }
     uint32_t ioctl(const NvIoctl& io, uint8_t* d, size_t n, uint8_t*, size_t) override {
@@ -231,6 +265,17 @@ public:
             case 0x02: wr<uint32_t>(d, 4, syncpoint_); return nv::Success;                        // GET_SYNCPOINT {u32 param; u32 value}
             case 0x03: wr<uint32_t>(d, 4, 0xFFFFFFFF); return nv::Success;                        // GET_WAITBASE
             case 0x07: return nv::Success;                                                        // SET_SUBMIT_TIMEOUT
+            case 0x01: {                                                                          // SUBMIT {u32 cmdbufs, relocs, syncpt_incrs, fences; cmdbuf[12]; reloc[16]; shift[4]; incr[8]; fence[4]}
+                if (!video_ || n < 16) return unsupported(io);
+                uint32_t cb = rd<uint32_t>(d, 0), rl = rd<uint32_t>(d, 4), si = rd<uint32_t>(d, 8), fc = rd<uint32_t>(d, 12);
+                size_t fences = 16 + size_t(cb) * 12 + size_t(rl) * 16 + size_t(rl) * 4 + size_t(si) * 8;
+                if (fences + size_t(fc) * 4 > n) return nv::BadParameter;
+                for (uint32_t i = 0; i < fc; i++) wr<uint32_t>(d, fences + i * 4, 1);            // a video engine has no work to do: every submission is complete
+                return nv::Success; }
+            case 0x09: case 0x0A:                                                                 // MAP / UNMAP_CMD_BUFFER {u32 handles, reserved, flag; entries {handle, map address, size}}
+                if (!video_ || n < 12) return unsupported(io);
+                if (io.nr == 0x09) for (uint32_t i = 0, k = rd<uint32_t>(d, 0); i < k && 12 + size_t(i) * 12 + 12 <= n; i++) wr<uint32_t>(d, 12 + i * 12 + 4, 0x10000000u + i * 0x10000u);
+                return nv::Success;
             default: return unsupported(io);
             }
         }
@@ -238,7 +283,7 @@ public:
     }
     std::shared_ptr<KReadableEvent> query_event(uint32_t) override { return err_; }
 private:
-    uint32_t syncpoint_ = 0, gpfifo_entries_ = 0; int32_t nvmap_fd_ = -1;
+    uint32_t syncpoint_ = 0, gpfifo_entries_ = 0; int32_t nvmap_fd_ = -1; bool video_ = false;
     std::shared_ptr<KReadableEvent> err_;
 };
 
@@ -251,9 +296,12 @@ uint32_t NvDevice::unsupported(const NvIoctl& io) {
 
 std::shared_ptr<NvDevice> nv_open(Process& p, const std::string& path) {
     if (path == "/dev/nvmap") return std::make_shared<NvMapDevice>(p);
+    if (path == "/dev/nvhost-ctrl") return std::make_shared<NvCtrlDevice>(p);
     if (path == "/dev/nvhost-ctrl-gpu") return std::make_shared<NvCtrlGpuDevice>(p);
     if (path == "/dev/nvhost-as-gpu") return std::make_shared<NvAsGpuDevice>(p);
     if (path == "/dev/nvhost-gpu") return std::make_shared<NvChannelDevice>(p, "/dev/nvhost-gpu");
+    // video / image engines: the game opens a channel to each at start-up and sets it up with the common host1x ioctls; submitting work to one aborts (no decoder behind it)
+    if (path == "/dev/nvhost-nvdec" || path == "/dev/nvhost-nvjpg" || path == "/dev/nvhost-vic" || path == "/dev/nvhost-msenc") return std::make_shared<NvChannelDevice>(p, path.c_str());
     return nullptr;
 }
 
@@ -326,6 +374,7 @@ public:
         std::vector<uint8_t> extra;
         if (c.cmd_id == 11 && c.num_in_bufs() > 1) { BufRef e = c.in_buf(1); extra.assign(e.p, e.p + e.size); }
         uint32_t r = d->ioctl(io, data.data(), data.size(), inl ? inl.p : nullptr, size_t(inl.size));
+        if (proc.cfg.log_services) proc.log("nvdrv", "Ioctl fd %d '%s' code 0x%08x (type '%c' nr 0x%02x size 0x%x) -> %u", fd, d->path.c_str(), code, io.type >= 32 && io.type < 127 ? io.type : '?', io.nr, io.size, r);
         if (out) std::memcpy(out.p, data.data(), size_t(std::min<uint64_t>(out.size, data.size())));
         c.push<uint32_t>(r);
         return 0;

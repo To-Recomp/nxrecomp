@@ -6,7 +6,7 @@
 namespace nxrt::nvn {
 
 constexpr uint32_t kSizeDevice = 0x3000, kSizeDeviceBuilder = 0x40, kSizeQueue = 0x2000, kSizeQueueBuilder = 0x40, kSizeWindow = 384,
-    kSizeWindowBuilder = 0x40, kSizeTexture = 0xC0, kSizeTextureView = 0x28, kSizeTextureBuilder = 0x80, kSizeCommandBuffer = 0xA0,
+    kSizeWindowBuilder = 0x40, kSizeTexture = 0xC0, kSizeTextureView = 0x10, kSizeTextureBuilder = 0x80, kSizeCommandBuffer = 0xA0,
     kSizeSync = 0x40, kSizeProgram = 0xC0, kSizeMemoryPool = 0x100, kSizeMemoryPoolBuilder = 0x40, kSizeTexturePool = 0x20,
     kSizeSamplerPool = 0x20, kSizeSamplerBuilder = 0x60, kSizeSampler = 0x30, kSizeBufferBuilder = 0x40, kSizeBuffer = 0x30,
     kSizeEvent = 0x40, kSizeEventBuilder = 0x20;
@@ -35,8 +35,9 @@ struct SamplerBuilderData {
     float max_aniso; uint32_t reduction; float lod_snap; uint32_t pad;
 };
 static_assert(sizeof(SamplerBuilderData) <= kSizeSamplerBuilder);
-struct TextureViewData { uint32_t set_mask; int32_t level_min, level_count, layer_min, layer_count; uint32_t format, target, ds_mode; uint8_t swizzle[4]; };
-static_assert(sizeof(TextureViewData) <= kSizeTextureView);
+// NVNtextureView is 16 bytes (Unity keeps it in a 16-byte stack slot next to the 24-byte copy region); the fields are packed to fit
+struct TextureViewData { uint8_t set_mask, ds_mode, target, pad; uint16_t format; int16_t layer_min, layer_count; uint8_t level_min, level_count; uint8_t swizzle[4]; };
+static_assert(sizeof(TextureViewData) == kSizeTextureView);
 struct CopyRegion { int32_t x, y, z, w, h, d; };
 
 // ---- state objects ----------------------------------------------------------------------------------------------------------------------
