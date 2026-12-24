@@ -28,3 +28,6 @@ nvn_test(nvn_stress_test)
 # nx-shader: runs the Maxwell translator on dumped shaders (NXRT_NVN_SHADER_DUMP), optionally through glslangValidator
 add_executable(nx-shader ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/nx_shader.cpp shader/translate.cpp)
 target_include_directories(nx-shader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+# nx-shader-run: runs a dumped vertex/fragment pair offscreen with the buffers and textures of a traced draw (needs an OpenGL 4.5 context)
+add_executable(nx-shader-run ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/nx_shader_run.cpp)
+target_link_libraries(nx-shader-run nxrt_nvn nxrt_runtime)

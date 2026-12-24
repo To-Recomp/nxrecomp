@@ -94,14 +94,14 @@ struct Gpu::State {
     MultisampleData ms{};
     VertexAttribData attr[16]{}; bool attr_on[16]{};
     VertexStreamData stream[16]{};
-    Range vbuf[16]{}; Range ubo[5][16]{};
-    uint64_t tex_handle[5][128]{}, samp_handle[5][128]{};
+    Range vbuf[16]{}; Range ubo[6][16]{};
+    uint64_t tex_handle[6][128]{}, samp_handle[6][128]{};
     std::shared_ptr<ProgramObj> prog[5];
     float vp[16][4]{}; bool vp_set = false; int vp_count = 1;
     int sc[16][4]{}; bool sc_set = false;
     float dr[16][2] = {{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}};     // NVN default depth range
     RT color_rt[8]; int n_color = 0; RT depth_rt;
-    bool logged_binding[5][16] = {};
+    bool logged_binding[6][32] = {};
     std::shared_ptr<TexPool> tex_pool; std::shared_ptr<SamplerPoolObj> samp_pool;
     bool prim_restart = false; uint32_t restart_index = 0;
     float blend_color[4]{}, point_size = 1, line_width = 1, poly_offset[3]{}, alpha_ref = 0;
@@ -127,7 +127,7 @@ Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>(
     auto num = [](const char* k, int d) { const char* v = std::getenv(k); return v ? std::atoi(v) : d; };
     dbg_.frame = num("NXRT_NVN_TRACE_FRAME", -1); dbg_.skip = num("NXRT_NVN_SKIP_DRAW", -1); dbg_.only = num("NXRT_NVN_ONLY_DRAW", -1);
     dbg_.stats = num("NXRT_NVN_STATS", 0) != 0; dbg_.no_cull = num("NXRT_NVN_NO_CULL", 0) != 0; dbg_.no_depth = num("NXRT_NVN_NO_DEPTH", 0) != 0; dbg_.flip_front = num("NXRT_NVN_FLIP_FRONT", 0) != 0;
-    dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1);   // seconds since start: trace the first frame at or after it
+    dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1); dbg_.min_draws = num("NXRT_NVN_TRACE_MIN_DRAWS", 0);   // seconds since start: trace the first frame at or after it
     t_start_ = std::chrono::steady_clock::now();
     if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
     if (const char* d = std::getenv("NXRT_NVN_DUMP_RT")) dbg_.dump_rt = d;
@@ -722,13 +722,20 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 uint32_t tid = uint32_t(h & 0xFFFFF), sid = uint32_t(h >> 20);
                 std::shared_ptr<TextureObj> tex; ViewDesc view;
                 if (s.tex_pool) { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
-                if (nvn_.cfg.log && !s.logged_binding[st][k & 15]) { s.logged_binding[st][k & 15] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
+                if (nvn_.cfg.log && !s.logged_binding[st][k & 31]) { s.logged_binding[st][k & 31] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
                 if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
                 gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
-                if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : ""); draw_tex_ += b; }
+                if (!dbg_.dump_rt.empty() && dbg_.trace && cur_draw_active_ && tex->gl && format_info(tex->d.format).is_color() && dumped_tex_.insert(draw_frame_ << 32 ^ tex->id).second) {
+                    std::vector<uint8_t> px(size_t(tex->d.width) * std::max(tex->d.height, 1) * 4);
+                    gl_.glGetTextureImage(tex->gl, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
+                    char name[600]; std::snprintf(name, sizeof name, "%s/f%llu_tex_obj%llu.png", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, (unsigned long long)tex->id);
+                    write_png(name, tex->d.width, std::max(tex->d.height, 1), px.data());
+                }
+                if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s view mask 0x%x levels %d+%d layers %d+%d fmt 0x%x swz %d%d%d%d tex-swz %d%d%d%d sampler %s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : "", unsigned(view.set_mask), view.level_min, view.level_count, view.layer_min, view.layer_count, unsigned(view.format), view.swizzle[0], view.swizzle[1], view.swizzle[2], view.swizzle[3], tex->d.swizzle[0], tex->d.swizzle[1], tex->d.swizzle[2], tex->d.swizzle[3], (s.samp_pool && sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) ? "set" : "NONE"); draw_tex_ += b; }
                 SamplerDesc sd; bool ok = false;
                 if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
                 gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
+                if (dbg_.trace) { char b[260]; std::snprintf(b, sizeof b, "    sampler id %u: %s min 0x%x mag 0x%x wrap %x/%x/%x lod %g..%g bias %g compare %u/%u aniso %g\n", sid, ok ? "set" : "NONE", sd.min_filter, sd.mag_filter, sd.wrap[0], sd.wrap[1], sd.wrap[2], double(sd.lod_min), double(sd.lod_max), double(sd.lod_bias), sd.compare_mode, sd.compare_func, double(sd.max_aniso)); draw_tex_ += b; }
             }
         }
     }
@@ -866,6 +873,11 @@ void Gpu::copy_texture_to_texture(const Cmd& c) {
 void Gpu::run_list(std::shared_ptr<const CmdList> l) {
     list_epoch_++;
     uint32_t draws = 0, clears = 0, copies = 0;
+    if (dbg_.min_draws > 0 && dbg_.frame < 0 && dbg_.after >= 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) {
+        int n = 0;                                      // NXRT_NVN_TRACE_MIN_DRAWS=<n>: trace the first frame, at or after TRACE_AFTER, whose list has at least n draws
+        for (const Cmd& c : *l) if (c.op == Op::DrawArrays || c.op == Op::DrawElements) n++;
+        if (n >= dbg_.min_draws) dbg_.frame = int(frames_.load());
+    }
     for (const Cmd& c : *l) {
         exec(c);
         switch (c.op) {
@@ -883,7 +895,7 @@ bool Gpu::draw_gate() {
     uint64_t fr = frames_.load();
     if (fr != draw_frame_) { draw_frame_ = fr; draw_idx_ = 0; }
     int idx = int(draw_idx_++);
-    if (dbg_.after >= 0 && dbg_.frame < 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) dbg_.frame = int(fr) + 1;                 // the next frame, so that it is traced from its first draw
+    if (dbg_.after >= 0 && dbg_.frame < 0 && dbg_.min_draws == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) dbg_.frame = int(fr) + 1;                 // the next frame, so that it is traced from its first draw
     cur_draw_active_ = dbg_.frame < 0 || uint64_t(dbg_.frame) == fr;
     if (dbg_.after >= 0 && dbg_.frame < 0) cur_draw_active_ = false;
     cur_draw_idx_ = idx;
@@ -905,11 +917,19 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
         auto h = [](const std::string& x) { uint64_t v = 1469598103934665603ull; for (unsigned char ch : x) v = (v ^ ch) * 1099511628211ull; return (unsigned long long)v; };
         std::fprintf(dbg_.trace, "frame %llu draw %d %s mode %u count %d samples %u\n", (unsigned long long)draw_frame_, cur_draw_idx_, what, mode, count, n);
         for (int st = 0; st < 5; st++) if (s.prog[st]) for (const StageGlsl& sg : s.prog[st]->glsl) if (sg.stage == uint32_t(st)) std::fprintf(dbg_.trace, "  stage %d shader %016llx%s\n", st, h(sg.source), sg.alpha_test ? " alpha-test" : "");
-        for (int st = 0; st < 5; st++) for (int i = 0; i < 16; i++) if (s.ubo[st][i].size) std::fprintf(dbg_.trace, "  ubo stage %d #%d addr 0x%llx size %llu\n", st, i, (unsigned long long)s.ubo[st][i].addr, (unsigned long long)s.ubo[st][i].size);
+        for (int st = 0; st < 5; st++) for (int i = 0; i < 16; i++) if (s.ubo[st][i].size) { std::fprintf(dbg_.trace, "  ubo stage %d #%d addr 0x%llx size %llu first floats:", st, i, (unsigned long long)s.ubo[st][i].addr, (unsigned long long)s.ubo[st][i].size);
+                for (uint64_t w = 0; w < 72 && w * 4 + 4 <= s.ubo[st][i].size; w++) { float f; std::memcpy(&f, mem + s.ubo[st][i].addr + w * 4, 4); std::fprintf(dbg_.trace, " %g", double(f)); }
+                std::fputc('\n', dbg_.trace); }
         std::fputs(draw_tex_.c_str(), dbg_.trace);
         for (int i = 0; i < s.n_color; i++) if (s.color_rt[i].tex) std::fprintf(dbg_.trace, "  rt%d obj %llu %ux%u fmt 0x%x blend %d eq 0x%x src %u/%u dst %u/%u mask %x\n", i, (unsigned long long)s.color_rt[i].tex->id, s.color_rt[i].tex->d.width, s.color_rt[i].tex->d.height, s.color_rt[i].tex->d.format, (s.color.blend_enable >> i) & 1, s.blend[i].eq, s.blend[i].src_rgb, s.blend[i].src_a, s.blend[i].dst_rgb, s.blend[i].dst_a, (s.cmask.mask >> (4 * i)) & 0xF);
         if (s.depth_rt.tex) std::fprintf(dbg_.trace, "  depth rt obj %llu fmt 0x%x\n", (unsigned long long)s.depth_rt.tex->id, s.depth_rt.tex->d.format);
         std::fprintf(dbg_.trace, "  depth flags 0x%x func %u stencil a/b %02x %02x | cull %u front %u polymode %u | a2c %d ms %x | alpha func %u ref %g | viewport %g,%g %gx%g%s\n", s.ds.flags, s.ds.depth_func, s.ds.front_a, s.ds.front_b, s.poly.cull, s.poly.front_face, s.poly.mode, int(s.ms.flags & 2), s.ms.flags, s.color.alpha_func, s.alpha_ref, s.vp[0][0], s.vp[0][1], s.vp[0][2], s.vp[0][3], s.sc_set ? " (scissor)" : "");
+        for (int i = 0; i < 16; i++) if (s.attr_on[i]) {
+            const VertexAttribData& a = s.attr[i]; const Range& r = s.vbuf[a.stream & 15];
+            std::fprintf(dbg_.trace, "  attr %d format 0x%x (%s) offset %u stream %u stride %u divisor %u buffer 0x%llx+%llu first:", i, a.format, format_info(a.format).name, a.offset, a.stream, s.stream[a.stream & 15].stride, s.stream[a.stream & 15].divisor, (unsigned long long)r.addr, (unsigned long long)r.size);
+            if (r.size >= uint64_t(a.offset) + 16) for (int b = 0; b < 16; b++) std::fprintf(dbg_.trace, " %02x", mem[r.addr + a.offset + uint64_t(b)]);
+            std::fputc('\n', dbg_.trace);
+        }
         std::fflush(dbg_.trace);
         // NXRT_NVN_DUMP_RT=<dir>: the colour target of every traced draw as <dir>/f<frame>_d<draw>_obj<id>.png (GL row order: bottom row first)
         if (!dbg_.dump_rt.empty() && s.n_color > 0 && s.color_rt[0].tex && s.color_rt[0].tex->gl && format_info(s.color_rt[0].tex->d.format).is_color()) {
@@ -941,12 +961,12 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindVertexStream: { int i = int(c.u); if (i < 16) std::memcpy(&s.stream[i], c.state, 8); break; }
     case Op::BindProgram: { auto p = std::static_pointer_cast<ProgramObj>(c.o0); for (uint32_t st = 0; st < 5; st++) if (c.u & (1u << st)) s.prog[st] = p; break; }
     case Op::BindVertexBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16) s.vbuf[idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
-    case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 5) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
+    case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 6) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
     case Op::BindStorageBuffers: die("storage buffers (shader storage blocks) are not implemented");
     case Op::BindTextures:
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
-            if (idx >= 128 || c.u >= 5) die("texture binding %u of stage %u out of range", idx, c.u);
+            if (idx >= 128 || c.u >= 6) die("texture binding %u of stage %u out of range", idx, c.u);
             if (nvn_.cfg.log && c.v[i] && bind_logs_++ < 60) std::fprintf(stderr, "[nvn] BindTexture stage %u index %u handle 0x%llx%s\n", c.u, idx, (unsigned long long)c.v[i], c.a[1] ? " (separate)" : "");
             s.tex_handle[c.u][idx] = c.v[i];
             if (!c.a[1]) s.samp_handle[c.u][idx] = 0;              // a combined handle carries its sampler; a separate texture keeps the bound sampler
@@ -955,7 +975,7 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindSamplers:
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
-            if (idx >= 128 || c.u >= 5) die("sampler binding %u of stage %u out of range", idx, c.u);
+            if (idx >= 128 || c.u >= 6) die("sampler binding %u of stage %u out of range", idx, c.u);
             s.samp_handle[c.u][idx] = c.v[i];
         }
         break;
@@ -1115,9 +1135,9 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
         gl_.glGetTextureImage(id, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
         check_gl("present readback");
     }
-    // Window y = 0 is memory row 0. With an upper-left origin that is the top of the picture; with the (default) lower-left origin
-    // row 0 is the bottom, so the rows are reversed for display (see docs/NVN.md).
-    if (wanted && nvn_.device && nvn_.device->window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT) {
+    // The scan-out shows the picture the other way up from memory row 0 in both origin modes: ToS (lower-left) and Tales of Eternia (upper-left,
+    // whose final blit flips v itself) are both upside down without this (see docs/NVN.md).
+    if (wanted) {
         size_t row = size_t(t.d.width) * 4;
         std::vector<uint8_t> tmp(row);
         for (size_t a = 0, b = size_t(t.d.height) - 1; a < b; a++, b--) { std::memcpy(tmp.data(), &px[a * row], row); std::memcpy(&px[a * row], &px[b * row], row); std::memcpy(&px[b * row], tmp.data(), row); }

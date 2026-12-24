@@ -1,4 +1,4 @@
-// Small system services: lm (guest logger), set, apm, time:u, pctl, acc:u0, csrng.
+// Small system services: lm (guest logger), set, apm, time:u, pctl, acc:u0, aoc:u, mm:u, csrng.
 #include "nxrt/service_list.hpp"
 #include <chrono>
 #include <cinttypes>
@@ -368,6 +368,31 @@ public:
     Result ChangedEvent(IpcCall& c) { c.out_copy_handle(proc.add_handle(proc.new_event())); return 0; }
 };
 
+// ---------------------------------------------------------------- mm:u -------------------------------------------------
+// Multimedia clock requests (nn::mm): the video decoder asks for a clock rate before it uses the engine. There is no engine to clock: every
+// request is granted at once and Get reports the rate that was asked for.
+class IMultimediaRequest : public Interface {
+public:
+    explicit IMultimediaRequest(Process& p) : Interface(p, "mm:u") {
+        cmd(0, "InitializeOld", &IMultimediaRequest::Nop);
+        cmd(1, "FinalizeOld", &IMultimediaRequest::Nop);
+        cmd(2, "SetAndWaitOld", &IMultimediaRequest::SetAndWaitOld);
+        cmd(3, "GetOld", &IMultimediaRequest::GetOld);
+        cmd(4, "Initialize", &IMultimediaRequest::Initialize);
+        cmd(5, "Finalize", &IMultimediaRequest::Nop);
+        cmd(6, "SetAndWait", &IMultimediaRequest::SetAndWait);
+        cmd(7, "Get", &IMultimediaRequest::Get);
+    }
+    Result Nop(IpcCall&) { return 0; }
+    Result SetAndWaitOld(IpcCall& c) { c.pop<uint32_t>(); freq_ = c.pop<uint32_t>(); return 0; }
+    Result GetOld(IpcCall& c) { c.push<uint32_t>(freq_); return 0; }
+    Result Initialize(IpcCall& c) { c.push<uint32_t>(next_id_++); return 0; }
+    Result SetAndWait(IpcCall& c) { c.pop<uint32_t>(); freq_ = c.pop<uint32_t>(); return 0; }
+    Result Get(IpcCall& c) { c.push<uint32_t>(freq_); return 0; }
+private:
+    uint32_t freq_ = 0, next_id_ = 1;
+};
+
 // A service the title connects to at start-up but whose commands are not implemented: GetService
 // succeeds and the first command aborts naming the service and the command number.
 class IUnimplementedService : public Interface {
@@ -387,6 +412,7 @@ void register_system_services(Process& p) {
     p.services["acc:u0"] = [](Process& pr) { return std::make_shared<IAccountService>(pr); };
     p.services["aoc:u"] = [](Process& pr) { return std::make_shared<IAddOnContentManager>(pr); };
     p.services["ectx:aw"] = [](Process& pr) { return std::make_shared<IUnimplementedService>(pr, "ectx:aw"); };
+    p.services["mm:u"] = [](Process& pr) { return std::make_shared<IMultimediaRequest>(pr); };
     p.services["csrng"] = [](Process& pr) { return std::make_shared<ICsrng>(pr); };
 }
 

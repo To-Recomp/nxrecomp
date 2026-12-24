@@ -294,7 +294,7 @@ int main() {
         float verts[] = {9, 9, 9, 9,   -1, -1, 0, 0,   0, -1, 1, 0,   -1, 0, 0, 1,   0, 0, 1, 1};     // quad covering x,y in [-1,0] (the lower-left quarter in NDC)
         uint16_t idx[] = {0, 1, 2, 2, 1, 3};
         uint64_t vb = make_buffer(verts, sizeof verts), ib = make_buffer(idx, sizeof idx);
-        uint64_t tex = make_texture(NVN_TEXTURE_TARGET_2D, 2, 2, 1, NVN_FORMAT_RGBA8, 1, 0);
+        uint64_t tex = make_texture(NVN_TEXTURE_TARGET_3D, 2, 2, 1, NVN_FORMAT_RGBA8, 1, 0);     // Unity: a 3D texture of depth 1 that 2D shader instructions sample (it is a 2D texture here)
         uint8_t texels[16] = {255, 0, 0, 255,  0, 255, 0, 255,  0, 0, 255, 255,  255, 255, 255, 255};   // (0,0) red, (1,0) green, (0,1) blue, (1,1) white
         uint64_t td = g.alloc(16); std::memcpy(g.h(td), texels, 16);
         uint64_t reg = g.alloc(24); int32_t r[6] = {0, 0, 0, 2, 2, 1}; std::memcpy(g.h(reg), r, 24);

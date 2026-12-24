@@ -302,13 +302,36 @@ void test_control_flow() {
     }
     // unsupported control flow is reported by name
     {
-        Asm a = prelude_fs(); a.op(0xE250000000000000ull | PT | 0xF).op(exit_());                      // BRX
-        Tr r = tr(a.done()); CHECK(!r.ok); CHECK(has(r.err, "Brx"));
+        Asm a = prelude_fs(); a.op(0xE250000000000000ull | PT | 0xF).op(exit_());                      // BRX without a recognisable jump table
+        Tr r = tr(a.done()); CHECK(!r.ok); CHECK(has(r.err, "BRX")); CHECK(has(r.err, "jump table"));
         Asm b = prelude_fs(); b.op(sync_()).op(exit_());
         Tr rb = tr(b.done()); CHECK(!rb.ok); CHECK(has(rb.err, "without a matching SSY token"));
         Asm c = prelude_fs(); c.op(0xE260000000070000ull | 0xF).op(exit_());                          // CAL
         Tr rc = tr(c.done()); CHECK(!rc.ok); CHECK(has(rc.err, "Cal"));
     }
+}
+
+// BRX through a table in the shader's own constants: IMNMX / SHL / LDC c[1][..] / BRX, as compilers emit a switch
+void test_jump_table() {
+    auto imnmx_i = [](int rd, int ra, int n) { return 0x3820000000000000ull | imm20(n) | (7ull << 39) | Rd_(rd) | Ra_(ra) | PT; };
+    auto brx = [](int ra, int imm) { return 0xE250000000000000ull | (uint64_t(imm) & 0xFFFFFF) << 20 | Ra_(ra) | PT | 0xF; };
+    Asm a = prelude_fs();
+    a.op(movc(5, 3, 0)).op(imnmx_i(5, 5, 2)).op(shl_i(5, 5, 2)).op(ldc(6, 5, 1, 16)).op(brx(6, -(pcof(8) + 8)))
+     .op(mov32i(0, 0x3f000000)).op(exit_()).op(mov32i(0, 0x3e800000)).op(exit_()).op(mov32i(0, 0x3e000000)).op(exit_());
+    TShader t = tbuild(a.done());
+    uint32_t table[3] = {uint32_t(pcof(9)), 0x80 /* a scheduling word: the instruction behind it */, uint32_t(pcof(13))};
+    std::memcpy(&t.mem[0x100 + 0x1000 + 16], table, sizeof table);
+    Tr r; r.ok = translate_maxwell(t.mem.data(), t.src, r.out, r.err); r.glsl = r.out.source;
+    if (!r.ok) std::fprintf(stderr, "translate error: %s\n", r.err.c_str());
+    CHECK_GLSL(r, "frag", "jump table");
+    CHECK(has(r.glsl, "switch (pc)"));
+    for (uint32_t k : {pcof(9), pcof(12), pcof(13)}) { char b[48]; std::snprintf(b, sizeof b, "case 0x%xu:", k); CHECK(has(r.glsl, b)); }
+    CHECK(has(r.glsl, "if (bt_ == 0x80u) { pc = 0x88u; continue; }"));                  // the register holds the raw table word
+    CHECK(has(r.glsl, "uint[3]("));
+    // an entry that is not an instruction address is rejected
+    table[1] = 0x2; std::memcpy(&t.mem[0x100 + 0x1000 + 16], table, sizeof table);
+    Tr bad; bad.ok = translate_maxwell(t.mem.data(), t.src, bad.out, bad.err);
+    CHECK(!bad.ok); CHECK(has(bad.err, "not an instruction address"));
 }
 
 void test_integer_ops() {
@@ -478,12 +501,14 @@ void test_second_round() {
         Asm a = prelude_fs();
         a.op(mov32i(4, 0x3c003c00)).op(hadd2_i(5, 4, 0x0e0, 0x0e0)).op(hmul2_i(6, 4, 0x0f0, 0x0e0)).op(hfma2_i(7, 4, 0x0f0, 0x0f0, 4))
          .op(hadd2_c(8, 4, 3, 1)).op(hfma2_c(9, 4, 3, 1, 5)).op(hfma2_rc(10, 4, 5, 3, 1)).op(hadd2_32i(11, 4, 0x3c004000)).op(hmul2_32i(12, 4, 0x40003c00)).op(hfma2_32i(13, 4, 0x3c003c00))
-         .op(hset2_r(14, 4, 5, 2, true)).op(hsetp2_r(0, 4, 5, 1, true)).op(exit_());
+         .op(hset2_r(14, 4, 5, 2, true)).op(hsetp2_r(0, 4, 5, 1, true)).op(hadd2_i(15, 4, 0x0e0, 0x0e0, 3ull << 49)).op(exit_());
         Tr r = tr(a.done());
         CHECK_GLSL(r, "frag", "fp16 forms");
         CHECK(has(r.glsl, "unpackHalf2x16(0x38003800u)"));          // 9-bit immediates 0x0e0 -> binary16 0x3800 = 0.5, both halves
         CHECK(has(r.glsl, "unpackHalf2x16(0x3c004000u)"));          // 32I immediate: low half 0x4000, high half 0x3c00
-        CHECK(has(r.glsl, "unpackHalf2x16(cb0.v[0][1])")); CHECK(has(r.glsl, "fma(")); CHECK(has(r.glsl, "c0_ && c1_"));
+        CHECK(has(r.glsl, "vec2(uintBitsToFloat(cb0.v[0][1]))"));   // a constant-buffer operand of a half instruction is an f32 (the game stores 0.2126 as 0x3e59c000 there)
+         CHECK(has(r.glsl, "fma(")); CHECK(has(r.glsl, "c0_ && c1_"));
+        CHECK(has(r.glsl, "(packHalf2x16(vec2(h_.y, 0.0)) << 16)"));  // MRG_H1: lane 1 of the result into the high half, the low half stays
     }
     // double precision
     {
@@ -535,7 +560,7 @@ void test_second_round() {
 
 void run_translator_tests() {
     test_second_round();
-    test_control_flow();
+    test_control_flow(); test_jump_table();
     test_integer_ops();
     test_conversions();
     test_textures();

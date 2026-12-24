@@ -50,8 +50,9 @@ Window textures are ordinary render-target textures. `nvnWindowAcquireTexture` h
 `nvnQueuePresentTexture` posts a present task: `glFinish`, read-back as RGBA8, pacing to `interval` x 16.67 ms, then `Presenter::present(Frame)`. The front end implements
 `nxrt::nvn::Presenter` (the run-time's `--screenshot SEC FILE` presenter writes a PNG).
 
-Window origin: window y = 0 is always memory row 0 (`glClipControl` follows `nvnDeviceSetWindowOriginMode`, the depth mode follows `SetDepthMode`). With the default lower-left
-origin the rows are reversed at presentation. *(Inferred, not yet confirmed against game output.)*
+Window origin: window y = 0 is always memory row 0 (`glClipControl` follows `nvnDeviceSetWindowOriginMode`, the depth mode follows `SetDepthMode`). The rows are reversed at
+presentation in both origin modes: Tales of Eternia (upper-left, Unity) comes out upside down otherwise (its final blit flips v itself; the CRIWARE splash was seen upside down
+without the reversal). *(Why the upper-left case needs it is not understood: `glClipControl(UPPER_LEFT)` is applied and `nvn_gl_test` pins its row mapping.)*
 
 Device info (`nvnDeviceGetInteger`) answers a Tegra X1 with API 55.15 (values measured on hardware; the SDK 14.3 NVN requires 55.x).
 
@@ -105,7 +106,9 @@ engineered from the shipped shaders, see `runtime/nvn/shader/translate.cpp`):
   (`MOV R, c[2][sampler]; LOP.OR/IADD R, R, c[2][texture]`) or from two registers. `EXIT.<cc 0x18..0x1d>` (the CSM / FCSM conditions) and `VOTE.VTG`, which the compiler wraps around
   the position write of some vertex shaders, are treated as "condition never true" / no-op. Vote, ballot, lane masks and non-quad shuffles use the `GL_KHR_shader_subgroup_*`
   extensions (a shader that uses them needs a driver with the extension; the subgroup is assumed to be the 32-lane warp).
-  Not implemented (abort naming the opcode form, the instruction word and address, and the shader hash): BRX/JMX (jump tables), CAL/RET/PRET (subroutines), the short texture forms
+  `BRX` (switch statements) reads its jump table at translation time: bank 1 is the shader's own constant data, the `IMNMX` before the `SHL`/`LDC` gives the number of entries, every distinct
+  entry becomes a state-machine block and the load becomes a constant array lookup. A branch target on a scheduling word means the instruction behind it.
+  Not implemented (abort naming the opcode form, the instruction word and address, and the shader hash): JMX, BRX whose table is not the `IMNMX / SHL 2 / LDC c[1][..] / BRX` switch idiom, CAL/RET/PRET (subroutines), the short texture forms
   TEXS/TLDS/TLD4S, TXD (gradients), TMML, TXA (the operand register layouts are not documented in envytools, nouveau or NAK and cannot be verified), TLD4 PTP offsets, TXQ queries other than
   dimensions, SULD/SUST raw (`.D`) forms and surface atomics, global/generic memory (LD/ST/LDG/STG/ATOM/RED: 64-bit GPU addresses cannot be mapped to a GL buffer, storage buffers are
   unsupported), 64-bit ATOMS and ATOMS.INC/DEC, BAR other than SYNC, `IADD3` with carry chaining, `ISETP.X`, `IMAD.X/.SAT`, `LOP/SHL/SHR/SHF.X`, CSET/CSETP/P2R.CC/R2P.CC/CS2R (condition-code
@@ -113,6 +116,8 @@ engineered from the shipped shaders, see `runtime/nvn/shader/translate.cpp`):
   clip distances, geometry and tessellation stages, vertex attributes with integer formats. Texture samplers are always float samplers (integer textures would need `isampler*`),
   images are float images. CC flags other than the carry are not modelled. Everything marked *inferred* above comes from reading one or a handful of shaders; the instruction semantics come from the public
   Maxwell tables (envytools, nouveau's gm107 encoder, Ryujinx) and are exercised by `nvn_shader_test` against hand-computed results, not against hardware.
+* `nx-shader-run --vs <hash.data> --fs <hash.data> --size WxH [--floats fs:0:f0,f1,...] [--tex 16:file.png] -o out.png` runs a dumped shader pair offscreen with the buffer words (printed by `NXRT_NVN_DRAW_TRACE`) and textures (`NXRT_NVN_DUMP_RT`) of a traced draw; `--fs-glsl` runs a hand-edited copy of the translation, so one can probe an intermediate register or feed an identity input (a gradient scene and an identity LUT through a colour-grading pass must come out unchanged) without replaying the game. It found the half-precision bug below.
+* Half-precision instructions: a constant-buffer operand of HADD2/HMUL2/HFMA2 is an f32 (the game stores 0.2126 as 0x3e59c000 there), MRG_H1 writes lane 1 of the result into the high half.
 * Corpus tooling: `NXRT_NVN_SHADER_DUMP=<dir>` makes the run-time write every shader it translates as `<hash>.data` (the GPU code blob) and `<hash>.ctl` (control section) and
   turns translation failures into warnings. `nx-shader` (CMake target in `runtime/nvn`, source `tools/nx_shader.cpp`) runs the translator on such files or directories:
   `nx-shader [--validate] [-q] [-o outdir] <hash.data | dir>...` prints the GLSL (or the error), `--validate` pipes each result through `glslangValidator`, `--sass` lists the
@@ -140,7 +145,9 @@ is also run without a GPU on one synthetic shader per instruction family and tex
 | variable | effect |
 |---|---|
 | `NXRT_NVN_DRAW_TRACE=<file>` | per draw: frame, index, primitive, index count, samples passed (occlusion query), shader hashes, bound uniform buffers, bound textures (handle, object, size, format), render target and blend, depth/stencil/cull/front face/alpha-to-coverage, viewport |
-| `NXRT_NVN_TRACE_AFTER=<s>` / `NXRT_NVN_TRACE_FRAME=<n>` | trace the first frame after `s` seconds since device creation / presented frame `n` only |
+| `NXRT_NVN_TRACE_AFTER=<s>` / `NXRT_NVN_TRACE_FRAME=<n>` | trace the first frame after `s` seconds since device creation / presented frame `n` only; with `NXRT_NVN_TRACE_MIN_DRAWS=<n>` the first frame after `s` whose command list has at least `n` draws |
+| (texture targets) | a 3D texture of depth 1 is created as a 2D texture: Unity makes every sampled 2D texture that way and samples it with 2D instructions, and GL needs the sampler type to match the target |
+| `NXRT_NVN_DUMP_RT=<dir>` | with a traced frame: the colour target of every draw (`f<frame>_d<draw>_obj<id>.png`) and every texture it samples (`f<frame>_tex_obj<id>.png`) as PNG, GL row order (bottom row first) |
 | `NXRT_NVN_SKIP_DRAW=<i>` / `NXRT_NVN_ONLY_DRAW=<i>` | skip draw `i` / keep only draw `i` of the traced frame |
 | `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
 | `NXRT_NVN_TEXTURE_DUMP=<dir>` (`NXRT_NVN_TEXTURE_DUMP_WIDTH=<w>`) | write the block-linear bytes of every texture taken from guest memory (optionally of one width) as `tex<id>_<w>x<h>_fmt<hex>_lev<n>_bh<gobs>_pk<0/1>_<layout bytes>_<seq>.tiled`: de-swizzle them offline with another block height to check the layout |

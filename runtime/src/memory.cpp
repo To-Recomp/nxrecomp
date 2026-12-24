@@ -137,7 +137,7 @@ Result GuestMemory::set_attribute(uint64_t addr, uint64_t size, uint32_t mask, u
     {
         auto it = map_.upper_bound(addr); --it;
         for (; it != map_.end() && it->first < addr + size; ++it)
-            if ((mask & MA_Uncached) && !type_in(it->second.type, {MT_CodeMutable, MT_Heap})) return rc::InvalidCurrentMemory;
+            if ((mask & MA_Uncached) && !type_in(it->second.type, {MT_CodeMutable, MT_Heap, MT_Normal})) return rc::InvalidCurrentMemory;
     }
     split_(addr); split_(addr + size);
     for (auto it = map_.find(addr); it->first < addr + size; ++it) it->second.attr = (it->second.attr & ~mask) | value;
