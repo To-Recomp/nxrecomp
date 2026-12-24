@@ -1124,7 +1124,7 @@ void Translator::insn(const Insn& in) {
     if (is_dead(w) && name != "Ssy" && name != "Pbk" && name != "Pcnt") return;           // @!PT: never executes
 
     if (name == "Fmul" || name == "Fmul32i") {
-        static const char* sc[8] = {"1.0", "0.5", "0.25", "0.125", "2.0", "4.0", "8.0", "1.0"};
+        static const char* sc[8] = {"1.0", "0.5", "0.25", "0.125", "8.0", "4.0", "2.0", "1.0"};
         bool i32 = name == "Fmul32i";
         std::string A = Fl(a), B = i32 ? flit(bits(w, 20, 32)) : srcb_f(w, kind);
         bool neg = !i32 && bit(w, 48), sa = i32 ? bit(w, 55) : bit(w, 50);
