@@ -68,6 +68,8 @@ public:
     std::mutex om;
     std::vector<std::shared_ptr<HostObj>> objs{nullptr};
     std::vector<uint32_t> free_ids;
+    size_t live_objects();
+    std::string describe_objects();                          // live objects of the registry by type (types with at least 50), for the stats line
 
     // ---- handles of recorded command lists ----
     std::mutex hm;

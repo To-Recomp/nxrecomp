@@ -16,7 +16,14 @@ const int kDeviceInfo[] = {55,15,14,65536,256,8,16,4,16,32,16,4,4,4,16,32,32,256
 uint64_t now_ns() { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 
 // Guest-side layout after the Handle (8 bytes) of the objects that expose their storage: {pool pointer, offset, size/extra}.
-struct StorageRef { Handle h; uint64_t pool; int64_t offset; uint64_t extra; };
+struct StorageRef { Handle h; uint64_t pool; int64_t offset; uint64_t extra; uint64_t va; };
+
+StorageRef* buffer_at(Ctx& c, uint64_t addr, const char* what) {
+    if (!addr) nvn_fatal(c, "%s: null NVN object pointer", what);
+    auto* r = gp<StorageRef>(c, addr);
+    if (r->h.tag != kTagBase + T_Buffer) nvn_fatal(c, "%s: object at 0x%" PRIx64 " is not an initialized NVN buffer", what, addr);
+    return r;
+}
 
 Gpu& gpu_of(Ctx& c) {
     Nvn& n = nvn_of(c);
@@ -181,22 +188,25 @@ void register_resources(FnTable& t) {
     FN("MemoryPoolGetSize") { c.x[0] = obj_at<MemPool>(c, c.x[0], T_MemoryPool, "nvnMemoryPoolGetSize")->size; });
     FN("MemoryPoolGetFlags") { c.x[0] = obj_at<MemPool>(c, c.x[0], T_MemoryPool, "nvnMemoryPoolGetFlags")->flags; });
     // ---- buffer ----
+    // A buffer is only a range of its pool and the guest struct holds all of it, so it has no entry in the object registry: a title makes thousands of
+    // them per frame and rarely finalizes them, which filled the host memory when each one was a registered object.
     FN("BufferInitialize") {
         auto* b = gp<BufferBuilderData>(c, c.x[1]);
-        auto o = std::make_shared<BufferObj>(); o->pool = obj_at<MemPool>(c, b->pool, T_MemoryPool, "nvnBufferInitialize"); o->offset = b->offset; o->size = b->size;
-        if (uint64_t(o->offset) + o->size > o->pool->size) nvn_fatal(c, "nvnBufferInitialize: buffer [0x%llx,+0x%llx) exceeds its pool of 0x%llx bytes", (unsigned long long)o->offset, (unsigned long long)o->size, (unsigned long long)o->pool->size);
-        make_obj(c, c.x[0], T_Buffer, o);
-        auto* r = gp<StorageRef>(c, c.x[0]); r->pool = b->pool; r->offset = b->offset; r->extra = b->size; c.x[0] = 1; });
-    FN("BufferFinalize") { release_obj(c, c.x[0], T_Buffer, "nvnBufferFinalize"); });
+        auto pool = obj_at<MemPool>(c, b->pool, T_MemoryPool, "nvnBufferInitialize");
+        if (uint64_t(b->offset) + b->size > pool->size) nvn_fatal(c, "nvnBufferInitialize: buffer [0x%llx,+0x%llx) exceeds its pool of 0x%llx bytes", (unsigned long long)b->offset, (unsigned long long)b->size, (unsigned long long)pool->size);
+        auto* r = gp<StorageRef>(c, c.x[0]);
+        r->h = {0, kTagBase + T_Buffer}; r->pool = b->pool; r->offset = b->offset; r->extra = b->size; r->va = pool->addr + uint64_t(b->offset);
+        c.x[0] = 1; });
+    FN("BufferFinalize") { buffer_at(c, c.x[0], "nvnBufferFinalize"); gp<Handle>(c, c.x[0])->tag = 0; });
     FN("BufferSetDebugLabel") {});
-    FN("BufferMap") { c.x[0] = obj_at<BufferObj>(c, c.x[0], T_Buffer, "nvnBufferMap")->va(); });
-    FN("BufferGetAddress") { c.x[0] = obj_at<BufferObj>(c, c.x[0], T_Buffer, "nvnBufferGetAddress")->va(); });
+    FN("BufferMap") { c.x[0] = buffer_at(c, c.x[0], "nvnBufferMap")->va; });
+    FN("BufferGetAddress") { c.x[0] = buffer_at(c, c.x[0], "nvnBufferGetAddress")->va; });
     FN("BufferFlushMappedRange") {});
     FN("BufferInvalidateMappedRange") {});
-    FN("BufferGetMemoryPool") { obj_at<BufferObj>(c, c.x[0], T_Buffer, "nvnBufferGetMemoryPool"); c.x[0] = gp<StorageRef>(c, c.x[0])->pool; });
-    FN("BufferGetMemoryOffset") { obj_at<BufferObj>(c, c.x[0], T_Buffer, "nvnBufferGetMemoryOffset"); c.x[0] = uint64_t(gp<StorageRef>(c, c.x[0])->offset); });
-    FN("BufferGetSize") { c.x[0] = obj_at<BufferObj>(c, c.x[0], T_Buffer, "nvnBufferGetSize")->size; });
-    FN("BufferGetDebugID") { c.x[0] = gp<Handle>(c, c.x[0])->id; });
+    FN("BufferGetMemoryPool") { c.x[0] = buffer_at(c, c.x[0], "nvnBufferGetMemoryPool")->pool; });
+    FN("BufferGetMemoryOffset") { c.x[0] = uint64_t(buffer_at(c, c.x[0], "nvnBufferGetMemoryOffset")->offset); });
+    FN("BufferGetSize") { c.x[0] = buffer_at(c, c.x[0], "nvnBufferGetSize")->extra; });
+    FN("BufferGetDebugID") { c.x[0] = buffer_at(c, c.x[0], "nvnBufferGetDebugID")->va; });
     // ---- event ----
     FN("EventInitialize") {
         auto* b = gp<EventBuilderData>(c, c.x[1]);

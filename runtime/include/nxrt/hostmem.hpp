@@ -35,4 +35,7 @@ private:
     uint64_t size_ = 0;
 };
 
+// Physical memory the process holds now (resident set / working set), in bytes; 0 when the platform does not say. For the diagnostics that watch memory growth.
+uint64_t host_resident_bytes();
+
 } // namespace nxrt

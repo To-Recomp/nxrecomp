@@ -75,7 +75,6 @@ struct ViewDesc {
 // GPU virtual addresses of memory pools are the guest addresses of their storage (identity mapping); virtual pools get ranges
 // above kVirtualBase and a page table (see Gpu::resolve).
 struct MemPool : HostObj { uint64_t addr = 0, size = 0; uint32_t flags = 0; bool virt = false; };
-struct BufferObj : HostObj { std::shared_ptr<MemPool> pool; int64_t offset = 0; uint64_t size = 0; uint64_t va() const { return pool->addr + uint64_t(offset); } };
 
 struct TextureObj : HostObj {
     TexDesc d;

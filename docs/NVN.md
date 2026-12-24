@@ -62,7 +62,7 @@ Formats: R/RG/RGB/RGBA 8/16/32 (UNORM, SNORM, UINT, SINT, float), depth/stencil,
 `GL_KHR_texture_compression_astc_ldr`; there is no software decoder, an ASTC texture on a driver without it aborts naming the format). The `*_UI2F/I2F` formats abort.
 Targets: 1D, 2D, 3D, 1D array, 2D array, cube, cube array, rectangle, 2D multisample. Texture views map to `glTextureView` (levels, layers, format, swizzle, target).
 `compute_layout` computes the block-linear layout (64x8-byte gobs, block height from the level height, per-level and per-layer alignment) used for storage sizes and for
-packaged data; the gob address swizzle is covered by a hand-computed test. The block-height heuristic is **inferred**, so storage sizes may differ from the real driver's.
+packaged data; the gob address swizzle is covered by a hand-computed test. The block height is the one that fits the game's own data: 1.5 x the rows of the level must fill half a block (10 rows -> 1, 11..21 -> 2, 22..42 -> 4, 43..85 -> 8, more -> 16), checked by de-swizzling dumped BC3 textures with every block height (`NXRT_NVN_TEXTURE_DUMP`); mip levels use the same rule on their own height, which is **inferred**, so storage sizes may differ from the real driver's.
 
 ## Shaders
 
@@ -150,6 +150,7 @@ is also run without a GPU on one synthetic shader per instruction family and tex
 | `NXRT_NVN_DUMP_RT=<dir>` | with a traced frame: the colour target of every draw (`f<frame>_d<draw>_obj<id>.png`) and every texture it samples (`f<frame>_tex_obj<id>.png`) as PNG, GL row order (bottom row first) |
 | `NXRT_NVN_SKIP_DRAW=<i>` / `NXRT_NVN_ONLY_DRAW=<i>` | skip draw `i` / keep only draw `i` of the traced frame |
 | `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
+| `NXRT_NVN_TEXTURE_DUMP=<dir>` (`NXRT_NVN_TEXTURE_DUMP_WIDTH=<w>`) | write the block-linear bytes of every texture taken from guest memory (optionally of one width) as `tex<id>_<w>x<h>_fmt<hex>_lev<n>_bh<gobs>_pk<0/1>_<layout bytes>_<seq>.tiled`: de-swizzle them offline with another block height to check the layout |
 | `NXRT_NVN_SHADER_DUMP=<dir>` | write every translated shader as `<hash>.data` + `<hash>.ctl` (inputs of `nx-shader`); translation failures become warnings instead of aborting |
 | `--log-nvn` | calls (sync, submit, present, window origin), texture creation, guest-storage texture uploads, per-list and per-draw counts |
 

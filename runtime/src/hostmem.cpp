@@ -1,11 +1,14 @@
 #include "nxrt/hostmem.hpp"
+#include <cinttypes>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <sys/mman.h>
+#include <cstdio>
 #endif
 
 namespace nxrt {
@@ -61,6 +64,19 @@ bool HostReservation::decommit(uint64_t off, uint64_t size) {
     return p != MAP_FAILED;
 }
 #endif
+
+uint64_t host_resident_bytes() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS c{};
+    return GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c) ? uint64_t(c.WorkingSetSize) : 0;
+#elif defined(__linux__)
+    uint64_t pages = 0; unsigned long total = 0;
+    if (std::FILE* f = std::fopen("/proc/self/statm", "r")) { if (std::fscanf(f, "%lu %" SCNu64, &total, &pages) != 2) pages = 0; std::fclose(f); }
+    return pages * 4096;
+#else
+    return 0;
+#endif
+}
 
 HostReservation::~HostReservation() { release(); }
 

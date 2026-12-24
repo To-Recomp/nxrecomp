@@ -1,0 +1,4 @@
+# Third-party packages the Windows cross build downloads (tools/windows/build.sh). Format: <name> <sha256> <size in bytes> <url>
+# The SHA-256 decides: a download that does not match is deleted and the build stops.
+zig-x86_64-linux-0.17.1 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a 57411036 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+sdl2-mingw-2.32.10 83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2 13892870 https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
