@@ -71,3 +71,9 @@ if(NXRT_GENERATED_DIR)
 endif()
 
 add_subdirectory(runtime)
+
+# The recompiled title as one executable: the generated program linked with the run-time (nx-game, tools/nx_game.cpp).
+if(NXRT_GENERATED_DIR)
+  add_executable(nx-game tools/nx_game.cpp)
+  target_link_libraries(nx-game nx_generated nxrt_runtime)
+endif()

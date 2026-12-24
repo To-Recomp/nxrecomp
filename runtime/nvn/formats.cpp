@@ -97,10 +97,12 @@ const Table& table() { static const Table t; return t; }
 uint32_t ceil_div(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 uint64_t align_to(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
 
-// Gobs per block for a level of `hb` block rows.
+// Gobs per block for a level of `hb` block rows: the largest of 1..16 that a level of that height still fills. A level is cut to half the block height while 1.5 x its
+// rows fit in half a block (3 * hb <= 16 * bh): 10 rows -> 1, 11..21 -> 2, 22..42 -> 4, 43..85 -> 8, more -> 16. Measured on the game's own textures, by
+// de-swizzling them with every block height: BC3 116x40 (10 rows) is 1, 300x44 (11) and 76x76 (19) are 2, 192x192 (48) and 300x300 (75) are 8.
 uint32_t block_height(uint32_t hb) {
-    uint32_t hh = hb, bh = 16;                       // measured against the game's own pool placement: the block height follows the rows of the level, not 1.5x
-    while (bh > 1 && hh <= (bh >> 1) * 8) bh >>= 1;
+    uint32_t bh = 16;
+    while (bh > 1 && 3 * hb <= bh * 16) bh >>= 1;
     return bh;
 }
 // Byte offset inside one 64x8 gob (Maxwell/Tegra X1 address swizzle).

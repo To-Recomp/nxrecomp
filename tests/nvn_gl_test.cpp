@@ -47,6 +47,9 @@ void test_layout() {
     TexLayout LB = compute_layout(b);
     CHECK_EQ(LB.levels[0].row_pitch, 128u);
     CHECK_EQ(LB.total, 0x1000ull);                 // 128 x 16 bytes of payload rounded to the 4 KiB storage alignment
+    // block height of the levels: hand-checked on the game's BC3 textures (decoded with every block height, only the listed one gives the picture)
+    struct { uint32_t w, h, bh; } bhs[] = {{116, 40, 1}, {124, 40, 1}, {300, 44, 2}, {76, 76, 2}, {256, 64, 2}, {128, 128, 4}, {192, 192, 8}, {300, 300, 8}};
+    for (auto& e : bhs) { TexDesc t; t.width = int(e.w); t.height = int(e.h); t.format = NVN_FORMAT_RGBA_DXT5; CHECK_EQ(compute_layout(t).levels[0].gob_h, e.bh); }
     // linear 100x10 RGBA8 with an explicit 512-byte stride
     TexDesc lin_d; lin_d.width = 100; lin_d.height = 10; lin_d.format = NVN_FORMAT_RGBA8; lin_d.flags = NVN_TEXTURE_FLAGS_LINEAR; lin_d.stride = 512;
     CHECK_EQ(compute_layout(lin_d).levels[0].size, 5120ull);
