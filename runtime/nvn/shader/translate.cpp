@@ -752,10 +752,10 @@ void Translator::emit_half(uint64_t w, std::string_view name, char kind) {
         A = half_mod(half_vec(R(a), amode), nega, absa);
         std::string cb = (kind == 'C' || kind == 'c') ? cbuf(bits(w, 34, 5), bits(w, 20, 14)) : "0u";
         if (kind == 'I') B = half_lit(half_imm9(w, 20, 29) | (half_imm9(w, 30, 56) << 16));            // the sign bits 29 / 56 belong to the immediates
-        else if (kind == 'C') B = half_mod("unpackHalf2x16(" + cb + ")", !is_mul && bit(w, 56), !is_fma && bit(w, 54));
+        else if (kind == 'C') B = half_mod("vec2(uintBitsToFloat(" + cb + "))", !is_mul && bit(w, 56), !is_fma && bit(w, 54));      // a constant-buffer operand of a half instruction is an f32 (e.g. 0.2126 = 0x3e59c000)
         else B = half_mod(half_vec(R(int(bits(w, 39, 8))), bits(w, 53, 2)), bit(w, 56), false);
         if (is_fma) {
-            if (kind == 'c') C = half_mod("unpackHalf2x16(" + cb + ")", bit(w, 51), false);
+            if (kind == 'c') C = half_mod("vec2(uintBitsToFloat(" + cb + "))", bit(w, 51), false);
             else C = half_mod(half_vec(R(int(bits(w, 39, 8))), bits(w, 53, 2)), bit(w, 51), false);
         }
         sat_ = bit(w, 52); dmode = bits(w, 49, 2);
@@ -768,7 +768,7 @@ void Translator::emit_half(uint64_t w, std::string_view name, char kind) {
         if (dmode == 0) line("  " + R(d) + " = packHalf2x16(h_);");
         else if (dmode == 1) line("  " + R(d) + " = floatBitsToUint(h_.x);");
         else if (dmode == 2) line("  " + R(d) + " = (" + R(d) + " & 0xffff0000u) | (packHalf2x16(h_) & 0xffffu);");
-        else line("  " + R(d) + " = (" + R(d) + " & 0xffffu) | (packHalf2x16(h_) << 16);");
+        else line("  " + R(d) + " = (" + R(d) + " & 0xffffu) | (packHalf2x16(vec2(h_.y, 0.0)) << 16);");       // MRG_H1 keeps the low half and takes lane 1 of the result
     }
     line("}");
 }
@@ -786,7 +786,7 @@ void Translator::emit_hset(uint64_t w, std::string_view name, char kind) {
     } else {
         cmp = bits(w, 49, 4); hand = bit(w, 53); bf = bit(w, 53);
         if (kind == 'I') B = half_lit(half_imm9(w, 20, 29) | (half_imm9(w, 30, 56) << 16));
-        else B = half_mod("unpackHalf2x16(" + cbuf(bits(w, 34, 5), bits(w, 20, 14)) + ")", bit(w, 56), bit(w, 54));
+        else B = half_mod("vec2(uintBitsToFloat(" + cbuf(bits(w, 34, 5), bits(w, 20, 14)) + "))", bit(w, 56), bit(w, 54));
     }
     A = half_mod(half_vec(R(int(bits(w, 8, 8))), amode), nega, absa);
     line(open(w) + " vec2 a_ = " + A + ", b_ = " + B + ";");

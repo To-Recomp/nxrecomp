@@ -501,12 +501,14 @@ void test_second_round() {
         Asm a = prelude_fs();
         a.op(mov32i(4, 0x3c003c00)).op(hadd2_i(5, 4, 0x0e0, 0x0e0)).op(hmul2_i(6, 4, 0x0f0, 0x0e0)).op(hfma2_i(7, 4, 0x0f0, 0x0f0, 4))
          .op(hadd2_c(8, 4, 3, 1)).op(hfma2_c(9, 4, 3, 1, 5)).op(hfma2_rc(10, 4, 5, 3, 1)).op(hadd2_32i(11, 4, 0x3c004000)).op(hmul2_32i(12, 4, 0x40003c00)).op(hfma2_32i(13, 4, 0x3c003c00))
-         .op(hset2_r(14, 4, 5, 2, true)).op(hsetp2_r(0, 4, 5, 1, true)).op(exit_());
+         .op(hset2_r(14, 4, 5, 2, true)).op(hsetp2_r(0, 4, 5, 1, true)).op(hadd2_i(15, 4, 0x0e0, 0x0e0, 3ull << 49)).op(exit_());
         Tr r = tr(a.done());
         CHECK_GLSL(r, "frag", "fp16 forms");
         CHECK(has(r.glsl, "unpackHalf2x16(0x38003800u)"));          // 9-bit immediates 0x0e0 -> binary16 0x3800 = 0.5, both halves
         CHECK(has(r.glsl, "unpackHalf2x16(0x3c004000u)"));          // 32I immediate: low half 0x4000, high half 0x3c00
-        CHECK(has(r.glsl, "unpackHalf2x16(cb0.v[0][1])")); CHECK(has(r.glsl, "fma(")); CHECK(has(r.glsl, "c0_ && c1_"));
+        CHECK(has(r.glsl, "vec2(uintBitsToFloat(cb0.v[0][1]))"));   // a constant-buffer operand of a half instruction is an f32 (the game stores 0.2126 as 0x3e59c000 there)
+         CHECK(has(r.glsl, "fma(")); CHECK(has(r.glsl, "c0_ && c1_"));
+        CHECK(has(r.glsl, "(packHalf2x16(vec2(h_.y, 0.0)) << 16)"));  // MRG_H1: lane 1 of the result into the high half, the low half stays
     }
     // double precision
     {
