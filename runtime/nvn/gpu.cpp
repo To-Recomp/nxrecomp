@@ -92,14 +92,14 @@ struct Gpu::State {
     MultisampleData ms{};
     VertexAttribData attr[16]{}; bool attr_on[16]{};
     VertexStreamData stream[16]{};
-    Range vbuf[16]{}; Range ubo[5][16]{};
-    uint64_t tex_handle[5][128]{}, samp_handle[5][128]{};
+    Range vbuf[16]{}; Range ubo[6][16]{};
+    uint64_t tex_handle[6][128]{}, samp_handle[6][128]{};
     std::shared_ptr<ProgramObj> prog[5];
     float vp[16][4]{}; bool vp_set = false; int vp_count = 1;
     int sc[16][4]{}; bool sc_set = false;
     float dr[16][2] = {{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}};     // NVN default depth range
     RT color_rt[8]; int n_color = 0; RT depth_rt;
-    bool logged_binding[5][16] = {};
+    bool logged_binding[6][16] = {};
     std::shared_ptr<TexPool> tex_pool; std::shared_ptr<SamplerPoolObj> samp_pool;
     bool prim_restart = false; uint32_t restart_index = 0;
     float blend_color[4]{}, point_size = 1, line_width = 1, poly_offset[3]{}, alpha_ref = 0;
@@ -312,6 +312,7 @@ void Gpu::host_to_texture(TextureObj& t, const ViewDesc& v, const CopyRegion& r,
     if (!image_stride) image_stride = row_stride * hb;
     bool arr1d = t.d.target == NVN_TEXTURE_TARGET_1D_ARRAY;
     int slices = std::max(r.d, 1);
+    if (nvn_.cfg.log) std::fprintf(stderr, "[nvn]   upload obj %llu tex %ux%u target %u level %d region {%d %d %d %d %d %d}\n", (unsigned long long)t.id, t.d.width, t.d.height, t.d.target, level, r.x, r.y, r.z, r.w, r.h, r.d);
     std::vector<uint8_t> tight(tight_row * hb);
     for (int z = 0; z < slices; z++) {
         const uint8_t* s = src + image_stride * uint64_t(z);
@@ -929,12 +930,12 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindVertexStream: { int i = int(c.u); if (i < 16) std::memcpy(&s.stream[i], c.state, 8); break; }
     case Op::BindProgram: { auto p = std::static_pointer_cast<ProgramObj>(c.o0); for (uint32_t st = 0; st < 5; st++) if (c.u & (1u << st)) s.prog[st] = p; break; }
     case Op::BindVertexBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16) s.vbuf[idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
-    case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 5) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
+    case Op::BindUniformBuffers: for (size_t i = 0; i < c.v.size() / 2; i++) { uint32_t idx = uint32_t(c.a[0] + i); if (idx < 16 && c.u < 6) s.ubo[c.u][idx] = {c.v[2 * i], c.v[2 * i + 1]}; } break;
     case Op::BindStorageBuffers: die("storage buffers (shader storage blocks) are not implemented");
     case Op::BindTextures:
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
-            if (idx >= 128 || c.u >= 5) die("texture binding %u of stage %u out of range", idx, c.u);
+            if (idx >= 128 || c.u >= 6) die("texture binding %u of stage %u out of range", idx, c.u);
             if (nvn_.cfg.log && c.v[i] && bind_logs_++ < 60) std::fprintf(stderr, "[nvn] BindTexture stage %u index %u handle 0x%llx%s\n", c.u, idx, (unsigned long long)c.v[i], c.a[1] ? " (separate)" : "");
             s.tex_handle[c.u][idx] = c.v[i];
             if (!c.a[1]) s.samp_handle[c.u][idx] = 0;              // a combined handle carries its sampler; a separate texture keeps the bound sampler
@@ -943,7 +944,7 @@ void Gpu::exec(const Cmd& c) {
     case Op::BindSamplers:
         for (size_t i = 0; i < c.v.size(); i++) {
             uint32_t idx = uint32_t(c.a[0] + i);
-            if (idx >= 128 || c.u >= 5) die("sampler binding %u of stage %u out of range", idx, c.u);
+            if (idx >= 128 || c.u >= 6) die("sampler binding %u of stage %u out of range", idx, c.u);
             s.samp_handle[c.u][idx] = c.v[i];
         }
         break;

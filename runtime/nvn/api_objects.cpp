@@ -43,6 +43,7 @@ void texels(Ctx& c, bool write, bool strided) {
     if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] Texture%sTexels\n", write ? "Write" : "Read");
     ViewDesc v = read_view(c, c.x[1]);
     CopyRegion r = *gp<CopyRegion>(c, c.x[2]);
+    if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn]   region {%d %d %d %d %d %d} view set_mask 0x%x\n", r.x, r.y, r.z, r.w, r.h, r.d, unsigned(v.set_mask));
     uint64_t data = c.x[3], rs = strided ? c.x[4] : 0, is = strided ? c.x[5] : 0;
     Gpu& g = gpu_of(c); uint8_t* mem = c.mem;
     g.post([&g, o, v, r, data, rs, is, write, mem] { if (write) g.write_texels(*o, v, r, mem + data, rs, is); else g.read_texels(*o, v, r, mem + data, rs, is); });

@@ -198,7 +198,8 @@ void register_work(FnTable& t) {
         std::memcpy(m.state, hp(c, c.x[3]), 24); m.a[1] = 'u'; m.v.assign(2, 0); std::memcpy(m.v.data(), hp(c, c.x[4]), 16); });
     FN("CommandBufferCopyBufferToTexture") {
         REC(CopyBufferToTexture, "CopyBufferToTexture"); m.a[0] = c.x[1]; m.o0 = obj_at<TextureObj>(c, c.x[2], T_Texture, "nvnCommandBufferCopyBufferToTexture");
-        m.v0 = read_view(c, c.x[3]); std::memcpy(m.state, hp(c, c.x[4]), 24); m.a[2] = cb->copy_row_stride; m.a[3] = cb->copy_image_stride; });
+        m.v0 = read_view(c, c.x[3]); std::memcpy(m.state, hp(c, c.x[4]), 24); m.a[2] = cb->copy_row_stride; m.a[3] = cb->copy_image_stride;
+        if (nvn_of(c).cfg.log) { const int* q = reinterpret_cast<const int*>(m.state); std::fprintf(stderr, "[nvn] CopyBufferToTexture obj %llu region {%d %d %d %d %d %d} rs %llu is %llu flags %llu lr 0x%llx\n", (unsigned long long)static_cast<TextureObj&>(*m.o0).id, q[0], q[1], q[2], q[3], q[4], q[5], (unsigned long long)m.a[2], (unsigned long long)m.a[3], (unsigned long long)c.x[5], (unsigned long long)c.x[30]); } });
     FN("CommandBufferCopyTextureToBuffer") {
         REC(CopyTextureToBuffer, "CopyTextureToBuffer"); m.o0 = obj_at<TextureObj>(c, c.x[1], T_Texture, "nvnCommandBufferCopyTextureToBuffer");
         m.v0 = read_view(c, c.x[2]); std::memcpy(m.state, hp(c, c.x[3]), 24); m.a[0] = c.x[4]; m.a[2] = cb->copy_row_stride; m.a[3] = cb->copy_image_stride; });
