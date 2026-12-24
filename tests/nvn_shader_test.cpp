@@ -319,13 +319,14 @@ void test_jump_table() {
     a.op(movc(5, 3, 0)).op(imnmx_i(5, 5, 2)).op(shl_i(5, 5, 2)).op(ldc(6, 5, 1, 16)).op(brx(6, -(pcof(8) + 8)))
      .op(mov32i(0, 0x3f000000)).op(exit_()).op(mov32i(0, 0x3e800000)).op(exit_()).op(mov32i(0, 0x3e000000)).op(exit_());
     TShader t = tbuild(a.done());
-    uint32_t table[3] = {uint32_t(pcof(9)), uint32_t(pcof(11)), uint32_t(pcof(13))};
+    uint32_t table[3] = {uint32_t(pcof(9)), 0x80 /* a scheduling word: the instruction behind it */, uint32_t(pcof(13))};
     std::memcpy(&t.mem[0x100 + 0x1000 + 16], table, sizeof table);
     Tr r; r.ok = translate_maxwell(t.mem.data(), t.src, r.out, r.err); r.glsl = r.out.source;
     if (!r.ok) std::fprintf(stderr, "translate error: %s\n", r.err.c_str());
     CHECK_GLSL(r, "frag", "jump table");
     CHECK(has(r.glsl, "switch (pc)"));
-    for (uint32_t k : {pcof(9), pcof(11), pcof(13)}) { char b[48]; std::snprintf(b, sizeof b, "case 0x%xu:", k); CHECK(has(r.glsl, b)); }
+    for (uint32_t k : {pcof(9), pcof(12), pcof(13)}) { char b[48]; std::snprintf(b, sizeof b, "case 0x%xu:", k); CHECK(has(r.glsl, b)); }
+    CHECK(has(r.glsl, "if (bt_ == 0x80u) { pc = 0x88u; continue; }"));                  // the register holds the raw table word
     CHECK(has(r.glsl, "uint[3]("));
     // an entry that is not an instruction address is rejected
     table[1] = 0x2; std::memcpy(&t.mem[0x100 + 0x1000 + 16], table, sizeof table);

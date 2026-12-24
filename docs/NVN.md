@@ -142,7 +142,8 @@ is also run without a GPU on one synthetic shader per instruction family and tex
 | variable | effect |
 |---|---|
 | `NXRT_NVN_DRAW_TRACE=<file>` | per draw: frame, index, primitive, index count, samples passed (occlusion query), shader hashes, bound uniform buffers, bound textures (handle, object, size, format), render target and blend, depth/stencil/cull/front face/alpha-to-coverage, viewport |
-| `NXRT_NVN_TRACE_AFTER=<s>` / `NXRT_NVN_TRACE_FRAME=<n>` | trace the first frame after `s` seconds since device creation / presented frame `n` only |
+| `NXRT_NVN_TRACE_AFTER=<s>` / `NXRT_NVN_TRACE_FRAME=<n>` | trace the first frame after `s` seconds since device creation / presented frame `n` only; with `NXRT_NVN_TRACE_MIN_DRAWS=<n>` the first frame after `s` whose command list has at least `n` draws |
+| `NXRT_NVN_DUMP_RT=<dir>` | with a traced frame: the colour target of every draw (`f<frame>_d<draw>_obj<id>.png`) and every texture it samples (`f<frame>_tex_obj<id>.png`) as PNG, GL row order (bottom row first) |
 | `NXRT_NVN_SKIP_DRAW=<i>` / `NXRT_NVN_ONLY_DRAW=<i>` | skip draw `i` / keep only draw `i` of the traced frame |
 | `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
 | `NXRT_NVN_SHADER_DUMP=<dir>` | write every translated shader as `<hash>.data` + `<hash>.ctl` (inputs of `nx-shader`); translation failures become warnings instead of aborting |

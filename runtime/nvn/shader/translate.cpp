@@ -140,6 +140,7 @@ private:
     Sph sph_;
     uint32_t const_off_ = 0, code_at_ = 0, max_pc_ = 0;
     std::map<uint32_t, std::vector<uint32_t>> brx_;              // BRX address -> distinct targets of its jump table
+    std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> brx_cases_;   // BRX address -> (address the register holds, block it reaches), distinct by register value
     void find_jump_table(const Insn& brx);
     std::map<uint32_t, std::pair<uint32_t, std::vector<uint32_t>>> ldc_tab_;   // LDC address -> (first table word, the words)
     uint64_t read_end_ = 0;
@@ -1570,11 +1571,11 @@ void Translator::insn(const Insn& in) {
         line(guard(w) + fmt("{ pc = 0x%xu; continue; }", t));
     } else if (name == "Brx") {
         if (bits(w, 0, 5) != 0xF) fail("BRX with a condition code");
-        const std::vector<uint32_t>& tg = brx_.at(in.pc);
+        const auto& cs = brx_cases_.at(in.pc);
         line(guard(w) + "{"); indent_++;
         line("uint bt_ = " + R(int(bits(w, 8, 8))) + " + " + ulit(uint32_t(int64_t(in.pc) + 8 + sbits(w, 20, 24))) + ";");
-        for (size_t k = 0; k + 1 < tg.size(); k++) line(fmt("if (bt_ == 0x%xu) { pc = 0x%xu; continue; }", tg[k], tg[k]));
-        line(fmt("pc = 0x%xu; continue;", tg.back())); indent_--; line("}");
+        for (size_t k = 0; k + 1 < cs.size(); k++) line(fmt("if (bt_ == 0x%xu) { pc = 0x%xu; continue; }", cs[k].first, cs[k].second));
+        line(fmt("pc = 0x%xu; continue;", cs.back().second)); indent_--; line("}");
     } else if (name == "Sync" || name == "Brk" || name == "Cont") {
         if (bits(w, 0, 5) != 0xF) fail("%s with a condition code", std::string(name).c_str());
         line(guard(w) + fmt("{ pc = 0x%xu; continue; }", jump_.at(in.pc)));
@@ -1758,7 +1759,10 @@ void Translator::find_jump_table(const Insn& brx) {
         uint32_t v = 0;
         std::memcpy(&v, mem_ + src_.data + const_off_ + (first + uint32_t(k)) * 4ull, 4);
         tab.second.push_back(v);
-        uint32_t t = skip_sched(uint32_t(int64_t(brx.pc) + 8 + sbits(brx.w, 20, 24)) + v);
+        uint32_t raw = uint32_t(int64_t(brx.pc) + 8 + sbits(brx.w, 20, 24)) + v;
+        uint32_t t = skip_sched(raw);
+        auto& cases = brx_cases_[brx.pc];
+        if (std::none_of(cases.begin(), cases.end(), [&](const auto& c) { return c.first == raw; })) cases.push_back({raw, t});
         if ((t & 7) || (t >> 3) % 4 == 0 || t < kEntry || t >= const_off_) fail("BRX at 0x%x: jump table entry %d (0x%x) is not an instruction address", brx.pc, k, t);
         if (std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
     }

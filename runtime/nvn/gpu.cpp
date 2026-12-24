@@ -126,7 +126,7 @@ Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>(
     auto num = [](const char* k, int d) { const char* v = std::getenv(k); return v ? std::atoi(v) : d; };
     dbg_.frame = num("NXRT_NVN_TRACE_FRAME", -1); dbg_.skip = num("NXRT_NVN_SKIP_DRAW", -1); dbg_.only = num("NXRT_NVN_ONLY_DRAW", -1);
     dbg_.stats = num("NXRT_NVN_STATS", 0) != 0; dbg_.no_cull = num("NXRT_NVN_NO_CULL", 0) != 0; dbg_.no_depth = num("NXRT_NVN_NO_DEPTH", 0) != 0; dbg_.flip_front = num("NXRT_NVN_FLIP_FRONT", 0) != 0;
-    dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1);   // seconds since start: trace the first frame at or after it
+    dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1); dbg_.min_draws = num("NXRT_NVN_TRACE_MIN_DRAWS", 0);   // seconds since start: trace the first frame at or after it
     t_start_ = std::chrono::steady_clock::now();
     if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
     if (const char* d = std::getenv("NXRT_NVN_DUMP_RT")) dbg_.dump_rt = d;
@@ -871,6 +871,11 @@ void Gpu::copy_texture_to_texture(const Cmd& c) {
 void Gpu::run_list(std::shared_ptr<const CmdList> l) {
     list_epoch_++;
     uint32_t draws = 0, clears = 0, copies = 0;
+    if (dbg_.min_draws > 0 && dbg_.frame < 0 && dbg_.after >= 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) {
+        int n = 0;                                      // NXRT_NVN_TRACE_MIN_DRAWS=<n>: trace the first frame, at or after TRACE_AFTER, whose list has at least n draws
+        for (const Cmd& c : *l) if (c.op == Op::DrawArrays || c.op == Op::DrawElements) n++;
+        if (n >= dbg_.min_draws) dbg_.frame = int(frames_.load());
+    }
     for (const Cmd& c : *l) {
         exec(c);
         switch (c.op) {
@@ -888,7 +893,7 @@ bool Gpu::draw_gate() {
     uint64_t fr = frames_.load();
     if (fr != draw_frame_) { draw_frame_ = fr; draw_idx_ = 0; }
     int idx = int(draw_idx_++);
-    if (dbg_.after >= 0 && dbg_.frame < 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) dbg_.frame = int(fr) + 1;                 // the next frame, so that it is traced from its first draw
+    if (dbg_.after >= 0 && dbg_.frame < 0 && dbg_.min_draws == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) dbg_.frame = int(fr) + 1;                 // the next frame, so that it is traced from its first draw
     cur_draw_active_ = dbg_.frame < 0 || uint64_t(dbg_.frame) == fr;
     if (dbg_.after >= 0 && dbg_.frame < 0) cur_draw_active_ = false;
     cur_draw_idx_ = idx;
