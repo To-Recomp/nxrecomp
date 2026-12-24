@@ -105,7 +105,9 @@ engineered from the shipped shaders, see `runtime/nvn/shader/translate.cpp`):
   (`MOV R, c[2][sampler]; LOP.OR/IADD R, R, c[2][texture]`) or from two registers. `EXIT.<cc 0x18..0x1d>` (the CSM / FCSM conditions) and `VOTE.VTG`, which the compiler wraps around
   the position write of some vertex shaders, are treated as "condition never true" / no-op. Vote, ballot, lane masks and non-quad shuffles use the `GL_KHR_shader_subgroup_*`
   extensions (a shader that uses them needs a driver with the extension; the subgroup is assumed to be the 32-lane warp).
-  Not implemented (abort naming the opcode form, the instruction word and address, and the shader hash): BRX/JMX (jump tables), CAL/RET/PRET (subroutines), the short texture forms
+  `BRX` (switch statements) reads its jump table at translation time: bank 1 is the shader's own constant data, the `IMNMX` before the `SHL`/`LDC` gives the number of entries, every distinct
+  entry becomes a state-machine block and the load becomes a constant array lookup. A branch target on a scheduling word means the instruction behind it.
+  Not implemented (abort naming the opcode form, the instruction word and address, and the shader hash): JMX, BRX whose table is not the `IMNMX / SHL 2 / LDC c[1][..] / BRX` switch idiom, CAL/RET/PRET (subroutines), the short texture forms
   TEXS/TLDS/TLD4S, TXD (gradients), TMML, TXA (the operand register layouts are not documented in envytools, nouveau or NAK and cannot be verified), TLD4 PTP offsets, TXQ queries other than
   dimensions, SULD/SUST raw (`.D`) forms and surface atomics, global/generic memory (LD/ST/LDG/STG/ATOM/RED: 64-bit GPU addresses cannot be mapped to a GL buffer, storage buffers are
   unsupported), 64-bit ATOMS and ATOMS.INC/DEC, BAR other than SYNC, `IADD3` with carry chaining, `ISETP.X`, `IMAD.X/.SAT`, `LOP/SHL/SHR/SHF.X`, CSET/CSETP/P2R.CC/R2P.CC/CS2R (condition-code

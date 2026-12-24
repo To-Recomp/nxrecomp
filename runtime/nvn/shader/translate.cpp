@@ -83,6 +83,8 @@ struct TexKind {
 constexpr uint32_t kEntry = 8;                                                              // the first word of the stream is a scheduling word
 inline uint32_t next_pc(uint32_t pc) { uint32_t n = pc + 8; if ((n >> 3) % 4 == 0) n += 8; return n; }   // every fourth word of the stream is a scheduling word
 
+inline uint32_t prev_pc(uint32_t pc) { uint32_t p = pc - 8; if ((p >> 3) % 4 == 0) p -= 8; return p; }
+
 const OpRow* decode(uint64_t w) {
     for (const OpRow& r : op_table()) if ((w & r.mask) == r.val) return &r;
     return nullptr;
@@ -91,7 +93,9 @@ inline bool is_uncond(uint64_t w) { return bits(w, 16, 3) == 7 && !bit(w, 19); }
 inline bool is_dead(uint64_t w) { return bits(w, 16, 3) == 7 && bit(w, 19); }                // @!PT
 // EXIT.<csm cc>: the CSM/FCSM conditions (cc 0x18..0x1d) belong to fixed-function culling hardware state; they are modelled as never true, so the exit is skipped
 inline bool is_exit_nop(uint64_t w) { uint32_t cc = bits(w, 0, 5); return cc >= 0x18 && cc <= 0x1d; }
-inline uint32_t branch_target(const Insn& i) { return uint32_t(int64_t(i.pc) + 8 + sbits(i.w, 20, 24)); }
+// A target that lands on a scheduling word (the address right behind the last instruction of a group, e.g. a branch with offset 0) means the instruction behind it.
+inline uint32_t skip_sched(uint32_t t) { return !(t & 7) && (t >> 3) % 4 == 0 ? t + 8 : t; }
+inline uint32_t branch_target(const Insn& i) { return skip_sched(uint32_t(int64_t(i.pc) + 8 + sbits(i.w, 20, 24))); }
 
 // A c[2] word that is (part of) a texture handle: texture table (words 8..0xff, 2 per binding) or sampler table (words 0x108..0x1ff)
 inline bool c2_handle_part(uint32_t bank, uint32_t word, Sym& out) {
@@ -135,6 +139,9 @@ private:
     bool loaded_ = false;
     Sph sph_;
     uint32_t const_off_ = 0, code_at_ = 0, max_pc_ = 0;
+    std::map<uint32_t, std::vector<uint32_t>> brx_;              // BRX address -> distinct targets of its jump table
+    void find_jump_table(const Insn& brx);
+    std::map<uint32_t, std::pair<uint32_t, std::vector<uint32_t>>> ldc_tab_;   // LDC address -> (first table word, the words)
     uint64_t read_end_ = 0;
     uint32_t local_size_[3] = {1, 1, 1};
     // program
@@ -247,7 +254,7 @@ private:
     uint32_t smem_words_ = 0;
     void emit_lop3(uint64_t w, char kind);
     void emit_xmad(uint64_t w, char kind);
-    void emit_ldc(uint64_t w);
+    void emit_ldc(uint64_t w, uint32_t pc);
     std::string assemble();
     std::string sampler_type(const TexKind& k) const;
 };
@@ -1037,7 +1044,7 @@ void Translator::emit_xmad(uint64_t w, char kind) {
 }
 
 // LDC: indexed constant-buffer read (uniform buffers only)
-void Translator::emit_ldc(uint64_t w) {
+void Translator::emit_ldc(uint64_t w, uint32_t pc) {
     int rd_ = int(bits(w, 0, 8)), ra = int(bits(w, 8, 8));
     uint32_t bank = bits(w, 36, 5), type = bits(w, 48, 3), mode = bits(w, 44, 2);
     if (mode != 0) fail("LDC with the indexed-segment mode %u", mode);
@@ -1055,6 +1062,15 @@ void Translator::emit_ldc(uint64_t w) {
             }
             set_u(w, regn(rd_, i), word);
         }
+        return;
+    }
+    if (bank == 1) {                                  // the table of a BRX (see find_jump_table): the words are known, index them with a constant array
+        auto jt = ldc_tab_.find(pc);
+        if (jt == ldc_tab_.end()) fail("LDC with a register offset from the shader constants outside a jump table");
+        std::string arr = "uint[" + std::to_string(jt->second.second.size()) + "](";
+        for (size_t k = 0; k < jt->second.second.size(); k++) arr += (k ? ", " : "") + ulit(jt->second.second[k]);
+        arr += ")";
+        set_u(w, rd_, arr + "[min(" + R(ra) + " >> 2u, " + std::to_string(jt->second.second.size() - 1) + "u)]");
         return;
     }
     if (bank < 3) fail("LDC with a register offset from driver constant bank %u", bank);
@@ -1539,7 +1555,7 @@ void Translator::insn(const Insn& in) {
     } else if (name == "Stl") {
         emit_mem(w, true, false);
     } else if (name == "Ldc") {
-        emit_ldc(w);
+        emit_ldc(w, in.pc);
     } else if (name == "Kil") {
         if (bits(w, 0, 5) != 0xF) fail("KIL with a condition code");
         line(guard(w) + "discard;");
@@ -1552,6 +1568,13 @@ void Translator::insn(const Insn& in) {
         uint32_t t = branch_target(in);
         if (t == in.pc) { line(guard(w) + "return;"); return; }                          // `BRA self`: the hardware's end-of-shader trap
         line(guard(w) + fmt("{ pc = 0x%xu; continue; }", t));
+    } else if (name == "Brx") {
+        if (bits(w, 0, 5) != 0xF) fail("BRX with a condition code");
+        const std::vector<uint32_t>& tg = brx_.at(in.pc);
+        line(guard(w) + "{"); indent_++;
+        line("uint bt_ = " + R(int(bits(w, 8, 8))) + " + " + ulit(uint32_t(int64_t(in.pc) + 8 + sbits(w, 20, 24))) + ";");
+        for (size_t k = 0; k + 1 < tg.size(); k++) line(fmt("if (bt_ == 0x%xu) { pc = 0x%xu; continue; }", tg[k], tg[k]));
+        line(fmt("pc = 0x%xu; continue;", tg.back())); indent_--; line("}");
     } else if (name == "Sync" || name == "Brk" || name == "Cont") {
         if (bits(w, 0, 5) != 0xF) fail("%s with a condition code", std::string(name).c_str());
         line(guard(w) + fmt("{ pc = 0x%xu; continue; }", jump_.at(in.pc)));
@@ -1668,7 +1691,12 @@ void Translator::discover() {
                 push(branch_target(in));
             }
             else if (name == "Sync" || name == "Brk" || name == "Cont") { if (uncond) stop = true; else leaders.insert(nxt); }
-            else if (name == "Brx" || name == "Jmx" || name == "Jmp") fail("indirect/absolute branch %s (jump table) at 0x%x is not implemented", std::string(name).c_str(), pc);
+            else if (name == "Brx") {
+                find_jump_table(in);
+                for (uint32_t t : brx_[pc]) push(t);
+                if (uncond) stop = true; else leaders.insert(nxt);
+            }
+            else if (name == "Jmx" || name == "Jmp") fail("indirect/absolute branch %s at 0x%x is not implemented", std::string(name).c_str(), pc);
             else if (name == "Cal" || name == "Jcal" || name == "Ret" || name == "Pret" || name == "Longjmp" || name == "Plongjmp" || name == "Pexit")
                 fail("subroutine / long-jump instruction %s at 0x%x is not implemented", std::string(name).c_str(), pc);
             if (stop) break;
@@ -1686,12 +1714,53 @@ void Translator::discover() {
             b.ins.push_back(it->second);
             std::string_view name = it->second.op->name; uint64_t w = it->second.w;
             bool uncond = is_uncond(w);
-            if (uncond && ((name == "Exit" && !is_exit_nop(w)) || name == "Bra" || name == "Sync" || name == "Brk" || name == "Cont")) break;
+            if (uncond && ((name == "Exit" && !is_exit_nop(w)) || name == "Bra" || name == "Brx" || name == "Sync" || name == "Brk" || name == "Cont")) break;
             uint32_t n = next_pc(pc);
             if (leaders.count(n)) break;
             pc = n;
         }
         blocks_[L] = std::move(b);
+    }
+}
+
+// BRX Rx, offset jumps to pc + 8 + offset + Rx. Shader compilers emit it for switch statements as   IMNMX Ri, Ri, last ; SHL Ri, Ri, 2 ; LDC Rx, c[1][Ri + table] ; BRX Rx
+// where bank 1 is the shader's own constant data, so the table is known at translation time: read the candidate targets from it.
+void Translator::find_jump_table(const Insn& brx) {
+    auto back = [&](uint32_t from, const char* nm, int reg) -> const Insn* {
+        uint32_t p = from;
+        for (int n = 0; n < 48 && p >= 0x10; n++) {
+            p = prev_pc(p);
+            auto it = code_.find(p);
+            if (it == code_.end()) return nullptr;
+            const Insn& i = it->second;
+            if (std::string_view(i.op->name) == nm && int(bits(i.w, 0, 8)) == reg) return &i;
+        }
+        return nullptr;
+    };
+    auto kind_of = [](const Insn& i) { size_t n = std::strlen(i.op->form); return i.op->form[n - 1]; };
+    int rx = int(bits(brx.w, 8, 8));
+    const Insn* ldc = back(brx.pc, "Ldc", rx);
+    if (!ldc || bits(ldc->w, 36, 5) != 1 || bits(ldc->w, 48, 3) != 4 || bits(ldc->w, 44, 2) != 0 || int(bits(ldc->w, 8, 8)) == RZ)
+        fail("BRX at 0x%x: the jump table is not a 32-bit load from the shader constants", brx.pc);
+    int ri = int(bits(ldc->w, 8, 8));
+    const Insn* shl = back(ldc->pc, "Shl", ri);
+    if (!shl || kind_of(*shl) != 'I' || imm20(shl->w) != 2) fail("BRX at 0x%x: the table index is not scaled by 4", brx.pc);
+    int rj = int(bits(shl->w, 8, 8));
+    const Insn* mn = back(shl->pc, "Imnmx", rj);
+    if (!mn || kind_of(*mn) != 'I' || bits(mn->w, 39, 3) != 7 || bit(mn->w, 42) || int(bits(mn->w, 8, 8)) != rj) fail("BRX at 0x%x: the table index is not clamped with IMNMX", brx.pc);
+    int last = (imm20(mn->w) << 12) >> 12;
+    if (last < 0 || last > 4096) fail("BRX at 0x%x: jump table of %d entries", brx.pc, last + 1);
+    uint32_t first = uint32_t(int32_t(bits(ldc->w, 20, 16) << 16) >> 16) >> 2;
+    if (int32_t(bits(ldc->w, 20, 16) << 16) & 3) fail("BRX at 0x%x: unaligned jump table", brx.pc);
+    std::vector<uint32_t>& out = brx_[brx.pc];
+    auto& tab = ldc_tab_[ldc->pc]; tab.first = first;
+    for (int k = 0; k <= last; k++) {
+        uint32_t v = 0;
+        std::memcpy(&v, mem_ + src_.data + const_off_ + (first + uint32_t(k)) * 4ull, 4);
+        tab.second.push_back(v);
+        uint32_t t = skip_sched(uint32_t(int64_t(brx.pc) + 8 + sbits(brx.w, 20, 24)) + v);
+        if ((t & 7) || (t >> 3) % 4 == 0 || t < kEntry || t >= const_off_) fail("BRX at 0x%x: jump table entry %d (0x%x) is not an instruction address", brx.pc, k, t);
+        if (std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
     }
 }
 
@@ -1735,6 +1804,10 @@ void Translator::resolve_stacks() {
             else if (name == "Bra") {
                 uint32_t t = branch_target(i);
                 if (t != i.pc) { jump_targets_.insert(t); sc.push_back(t); work.push_back({t, st, false}); }
+                if (uncond) { open_end = false; break; }
+            }
+            else if (name == "Brx") {
+                for (uint32_t t : brx_.at(i.pc)) { jump_targets_.insert(t); sc.push_back(t); work.push_back({t, st, false}); }
                 if (uncond) { open_end = false; break; }
             }
             else if (name == "Exit") { if (uncond && !is_exit_nop(w)) { open_end = false; break; } }

@@ -302,13 +302,35 @@ void test_control_flow() {
     }
     // unsupported control flow is reported by name
     {
-        Asm a = prelude_fs(); a.op(0xE250000000000000ull | PT | 0xF).op(exit_());                      // BRX
-        Tr r = tr(a.done()); CHECK(!r.ok); CHECK(has(r.err, "Brx"));
+        Asm a = prelude_fs(); a.op(0xE250000000000000ull | PT | 0xF).op(exit_());                      // BRX without a recognisable jump table
+        Tr r = tr(a.done()); CHECK(!r.ok); CHECK(has(r.err, "BRX")); CHECK(has(r.err, "jump table"));
         Asm b = prelude_fs(); b.op(sync_()).op(exit_());
         Tr rb = tr(b.done()); CHECK(!rb.ok); CHECK(has(rb.err, "without a matching SSY token"));
         Asm c = prelude_fs(); c.op(0xE260000000070000ull | 0xF).op(exit_());                          // CAL
         Tr rc = tr(c.done()); CHECK(!rc.ok); CHECK(has(rc.err, "Cal"));
     }
+}
+
+// BRX through a table in the shader's own constants: IMNMX / SHL / LDC c[1][..] / BRX, as compilers emit a switch
+void test_jump_table() {
+    auto imnmx_i = [](int rd, int ra, int n) { return 0x3820000000000000ull | imm20(n) | (7ull << 39) | Rd_(rd) | Ra_(ra) | PT; };
+    auto brx = [](int ra, int imm) { return 0xE250000000000000ull | (uint64_t(imm) & 0xFFFFFF) << 20 | Ra_(ra) | PT | 0xF; };
+    Asm a = prelude_fs();
+    a.op(movc(5, 3, 0)).op(imnmx_i(5, 5, 2)).op(shl_i(5, 5, 2)).op(ldc(6, 5, 1, 16)).op(brx(6, -(pcof(8) + 8)))
+     .op(mov32i(0, 0x3f000000)).op(exit_()).op(mov32i(0, 0x3e800000)).op(exit_()).op(mov32i(0, 0x3e000000)).op(exit_());
+    TShader t = tbuild(a.done());
+    uint32_t table[3] = {uint32_t(pcof(9)), uint32_t(pcof(11)), uint32_t(pcof(13))};
+    std::memcpy(&t.mem[0x100 + 0x1000 + 16], table, sizeof table);
+    Tr r; r.ok = translate_maxwell(t.mem.data(), t.src, r.out, r.err); r.glsl = r.out.source;
+    if (!r.ok) std::fprintf(stderr, "translate error: %s\n", r.err.c_str());
+    CHECK_GLSL(r, "frag", "jump table");
+    CHECK(has(r.glsl, "switch (pc)"));
+    for (uint32_t k : {pcof(9), pcof(11), pcof(13)}) { char b[48]; std::snprintf(b, sizeof b, "case 0x%xu:", k); CHECK(has(r.glsl, b)); }
+    CHECK(has(r.glsl, "uint[3]("));
+    // an entry that is not an instruction address is rejected
+    table[1] = 0x2; std::memcpy(&t.mem[0x100 + 0x1000 + 16], table, sizeof table);
+    Tr bad; bad.ok = translate_maxwell(t.mem.data(), t.src, bad.out, bad.err);
+    CHECK(!bad.ok); CHECK(has(bad.err, "not an instruction address"));
 }
 
 void test_integer_ops() {
@@ -535,7 +557,7 @@ void test_second_round() {
 
 void run_translator_tests() {
     test_second_round();
-    test_control_flow();
+    test_control_flow(); test_jump_table();
     test_integer_ops();
     test_conversions();
     test_textures();
