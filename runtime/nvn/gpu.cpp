@@ -730,7 +730,7 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                     char name[600]; std::snprintf(name, sizeof name, "%s/f%llu_tex_obj%llu.png", dbg_.dump_rt.c_str(), (unsigned long long)draw_frame_, (unsigned long long)tex->id);
                     write_png(name, tex->d.width, std::max(tex->d.height, 1), px.data());
                 }
-                if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : ""); draw_tex_ += b; }
+                if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s view mask 0x%x levels %d+%d layers %d+%d fmt 0x%x swz %d%d%d%d tex-swz %d%d%d%d sampler %s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : "", unsigned(view.set_mask), view.level_min, view.level_count, view.layer_min, view.layer_count, unsigned(view.format), view.swizzle[0], view.swizzle[1], view.swizzle[2], view.swizzle[3], tex->d.swizzle[0], tex->d.swizzle[1], tex->d.swizzle[2], tex->d.swizzle[3], (s.samp_pool && sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) ? "set" : "NONE"); draw_tex_ += b; }
                 SamplerDesc sd; bool ok = false;
                 if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
                 gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
@@ -915,11 +915,19 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
         auto h = [](const std::string& x) { uint64_t v = 1469598103934665603ull; for (unsigned char ch : x) v = (v ^ ch) * 1099511628211ull; return (unsigned long long)v; };
         std::fprintf(dbg_.trace, "frame %llu draw %d %s mode %u count %d samples %u\n", (unsigned long long)draw_frame_, cur_draw_idx_, what, mode, count, n);
         for (int st = 0; st < 5; st++) if (s.prog[st]) for (const StageGlsl& sg : s.prog[st]->glsl) if (sg.stage == uint32_t(st)) std::fprintf(dbg_.trace, "  stage %d shader %016llx%s\n", st, h(sg.source), sg.alpha_test ? " alpha-test" : "");
-        for (int st = 0; st < 5; st++) for (int i = 0; i < 16; i++) if (s.ubo[st][i].size) std::fprintf(dbg_.trace, "  ubo stage %d #%d addr 0x%llx size %llu\n", st, i, (unsigned long long)s.ubo[st][i].addr, (unsigned long long)s.ubo[st][i].size);
+        for (int st = 0; st < 5; st++) for (int i = 0; i < 16; i++) if (s.ubo[st][i].size) { std::fprintf(dbg_.trace, "  ubo stage %d #%d addr 0x%llx size %llu first floats:", st, i, (unsigned long long)s.ubo[st][i].addr, (unsigned long long)s.ubo[st][i].size);
+                for (uint64_t w = 0; w < 40 && w * 4 + 4 <= s.ubo[st][i].size; w++) { float f; std::memcpy(&f, mem + s.ubo[st][i].addr + w * 4, 4); std::fprintf(dbg_.trace, " %g", double(f)); }
+                std::fputc('\n', dbg_.trace); }
         std::fputs(draw_tex_.c_str(), dbg_.trace);
         for (int i = 0; i < s.n_color; i++) if (s.color_rt[i].tex) std::fprintf(dbg_.trace, "  rt%d obj %llu %ux%u fmt 0x%x blend %d eq 0x%x src %u/%u dst %u/%u mask %x\n", i, (unsigned long long)s.color_rt[i].tex->id, s.color_rt[i].tex->d.width, s.color_rt[i].tex->d.height, s.color_rt[i].tex->d.format, (s.color.blend_enable >> i) & 1, s.blend[i].eq, s.blend[i].src_rgb, s.blend[i].src_a, s.blend[i].dst_rgb, s.blend[i].dst_a, (s.cmask.mask >> (4 * i)) & 0xF);
         if (s.depth_rt.tex) std::fprintf(dbg_.trace, "  depth rt obj %llu fmt 0x%x\n", (unsigned long long)s.depth_rt.tex->id, s.depth_rt.tex->d.format);
         std::fprintf(dbg_.trace, "  depth flags 0x%x func %u stencil a/b %02x %02x | cull %u front %u polymode %u | a2c %d ms %x | alpha func %u ref %g | viewport %g,%g %gx%g%s\n", s.ds.flags, s.ds.depth_func, s.ds.front_a, s.ds.front_b, s.poly.cull, s.poly.front_face, s.poly.mode, int(s.ms.flags & 2), s.ms.flags, s.color.alpha_func, s.alpha_ref, s.vp[0][0], s.vp[0][1], s.vp[0][2], s.vp[0][3], s.sc_set ? " (scissor)" : "");
+        for (int i = 0; i < 16; i++) if (s.attr_on[i]) {
+            const VertexAttribData& a = s.attr[i]; const Range& r = s.vbuf[a.stream & 15];
+            std::fprintf(dbg_.trace, "  attr %d format 0x%x (%s) offset %u stream %u stride %u divisor %u buffer 0x%llx+%llu first:", i, a.format, format_info(a.format).name, a.offset, a.stream, s.stream[a.stream & 15].stride, s.stream[a.stream & 15].divisor, (unsigned long long)r.addr, (unsigned long long)r.size);
+            if (r.size >= uint64_t(a.offset) + 16) for (int b = 0; b < 16; b++) std::fprintf(dbg_.trace, " %02x", mem[r.addr + a.offset + uint64_t(b)]);
+            std::fputc('\n', dbg_.trace);
+        }
         std::fflush(dbg_.trace);
         // NXRT_NVN_DUMP_RT=<dir>: the colour target of every traced draw as <dir>/f<frame>_d<draw>_obj<id>.png (GL row order: bottom row first)
         if (!dbg_.dump_rt.empty() && s.n_color > 0 && s.color_rt[0].tex && s.color_rt[0].tex->gl && format_info(s.color_rt[0].tex->d.format).is_color()) {
