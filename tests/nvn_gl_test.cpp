@@ -238,6 +238,26 @@ int main() {
         submit(g.call("nvnCommandBufferEndRecording", {cb}));
         v = read_px(rt, W, H);
         CHECK(near4(px(v, W, 10, 10), {51, 204, 0, 51}));    // alpha: ONE / ZERO keeps the source alpha 0.2
+
+        // third pass: the colour is rewritten inside the command stream between two draws of the same uniform buffer address (Unity does this for every
+        // object): the second draw must see the new bytes, not the upload cached for the first
+        float red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1}; std::memcpy(g.h(g.call("nvnBufferMap", {ub})), red, 16);
+        uint64_t upd = g.alloc(16); std::memcpy(g.h(upd), blue, 16);
+        g.call("nvnCommandBufferBeginRecording", {cb});
+        set_rt(rt);
+        g.call("nvnCommandBufferSetScissor", {cb, 0, 0, W, H}); g.call("nvnCommandBufferSetViewport", {cb, 0, 0, W, H});
+        g.call("nvnCommandBufferClearColor", {cb, 0, clr, 0xF});
+        g.call("nvnCommandBufferBindDepthStencilState", {cb, ds});
+        g.call("nvnCommandBufferBindVertexAttribState", {cb, 1, attr}); g.call("nvnCommandBufferBindVertexStreamState", {cb, 1, stream});
+        g.call("nvnCommandBufferBindProgram", {cb, prog, 3});
+        g.call("nvnCommandBufferBindVertexBuffer", {cb, 0, g.call("nvnBufferGetAddress", {vb}), sizeof verts});
+        g.call("nvnCommandBufferBindUniformBuffer", {cb, NVN_SHADER_STAGE_FRAGMENT, 0, g.call("nvnBufferGetAddress", {ub}), 16});
+        g.call("nvnCommandBufferDrawArrays", {cb, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3});
+        g.call("nvnCommandBufferUpdateUniformBuffer", {cb, g.call("nvnBufferGetAddress", {ub}), 16, 0, 16, upd});
+        g.call("nvnCommandBufferDrawArrays", {cb, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3});
+        submit(g.call("nvnCommandBufferEndRecording", {cb}));
+        v = read_px(rt, W, H);
+        CHECK(near4(px(v, W, 10, 10), {0, 0, 255, 255}));
     }
     // ---- depth test with the default depth range [0, 1] (no SetDepthRange call): a far triangle drawn first must not hide a near one drawn after it ----
     {
