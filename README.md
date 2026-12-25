@@ -87,6 +87,7 @@ They exist to reach a game state quickly and reproducibly on a headless machine.
 | `--time-scale N` | the guest clock (`GetSystemTick`, time:u/s, time shared memory), `SleepThread`, `WaitSynchronization`/`WaitProcessWideKey`/`ReplyAndReceive` timeouts, the vi vsync event, the hid sampling, audout/audren release pacing and the present pacing all run N times faster (0.1..100, `--headless` only: a real audio device cannot follow). The game's own 30 fps pacing therefore shrinks N-fold as long as the CPU keeps up. |
 | `--no-present` | no window; pixels are read back from the GPU only for screenshots (headless already skips the read-back unless a screenshot is due). |
 | `--pad-clock frames` | `--press`/`--stick`/`--screenshot`/`--poke` times are numbers of presented frames instead of seconds, so scripts are deterministic against the game's own progress and independent of host speed. |
+| `--control FILE` | Live pad input: lines appended to FILE while the game runs (`press BTN HOLD`, `stick LX LY HOLD`, times relative to the moment the line is read) are queued like `--press`/`--stick`. UTF-16/BOM output from Windows shells is tolerated. Lets a person or script drive the game interactively with screenshots. |
 | `--poke ADDR[/SIZE] VALUE FRAME` | writes 1, 2, 4 (default) or 8 bytes of guest memory once FRAME frames have been presented (reaching a test state; unmapped addresses abort). |
 
 ## Graphics (`runtime/nvn/`, library `nxrt_nvn`, details in `docs/NVN.md`)
@@ -95,7 +96,7 @@ The game's NVN driver is replaced: `nvnBootstrapLoader` is overridden and hands 
 
 Host back ends: `HostBackend` provides controller input and audio sinks. SDL2 (found on the system, or downloaded with `-DNXRT_FETCH_SDL=ON`) reads the first game controller, falling back to the keyboard (arrows d-pad, WASD left stick, K/J/I/U = A/B/X/Y, Q/E = L/R, 1/3 = ZL/ZR, Enter/Backspace = +/-; needs the window owner to pump events); `--headless` selects the null back end.
 
-Diagnostics: `--log-services` (every IPC call; romfs reads with file name; fs paths), `--trace-svc`, `--watchdog <s>`, `--dump-threads <s>` with `--peek <addr>`, `--verify-romfs-reads <n>` (compares sampled reads with the host files).
+Diagnostics: `--log-services` (every IPC call; romfs reads with file name; fs paths), `--trace-svc`, `--watchdog <s>`, `--dump-threads <s>` with `--peek <addr>` (also prints, per interval, each thread's time inside supervisor calls — blocking waits included — and the slowest IPC commands, to tell a thread waiting from one computing), `--verify-romfs-reads <n>` (compares sampled reads with the host files).
 
 Tests (`ctest`): `ipc_test` (all descriptor kinds, hand-computed bytes), `memory_test`, `handle_test`, `sync_test` (arbiter, condition variables, WaitForAddress, events with real threads), `fs_test` (RomFS image checked by an independent reader, file services on a temp directory), `services_test` (CMIF-level calls of the services above), `fake_guest_test` (synthetic exefs, loader, SVCs, IPC bytes, domains, guest threads and guest-hosted sessions driven by C++ functions registered through the same dispatch table the generator emits). `nso-info --npdm main.npdm` prints the process parameters of a title.
 

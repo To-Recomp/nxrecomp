@@ -4,6 +4,8 @@
 #include "nxrt/service_list.hpp"
 #include "nxrt/nvdrv.hpp"
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 using namespace nxt;
 
@@ -265,6 +267,22 @@ void test_hid() {
     }
     CHECK(ok);
     s.p->cfg.scripted_input.clear();
+    // --control: a line appended to the file while the game runs is a press that starts now; lines present at the start are ignored
+    {
+        std::string path = (std::filesystem::temp_directory_path() / "nxrt_control_test.txt").string();
+        { std::ofstream o(path); o << "press X 3600\n"; }
+        s.p->cfg.control_file = path;
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto held = [&](uint64_t bit) { uint64_t t4 = rd64(lifo + 16); return rd64(entries + t4 * 0x30 + 16) == bit; };
+        CHECK(!held(NPAD_X));
+        { std::ofstream o(path, std::ios::app); o << "press Y 3600\nstick 1 0 3600\n"; }
+        ok = false;
+        for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); ok = held(NPAD_Y); }
+        CHECK(ok);
+        int32_t cx; shm->read(entries + rd64(lifo + 16) * 0x30 + 24, &cx, 4); CHECK_EQ(cx, 32767);
+        s.p->cfg.control_file.clear(); s.p->cfg.scripted_input.clear();
+        std::filesystem::remove(path);
+    }
     s.be->pad.connected = true; s.be->pad.buttons = NPAD_A | NPAD_Plus; s.be->pad.lx = 12345; s.be->pad.ry = -777;
     // the guest sees the same bytes in its mapping, and host updates keep flowing into it
     Ctx& c = s.tmain->ctx; c.rt = s.tmain; c.mem = s.p->mem.base();

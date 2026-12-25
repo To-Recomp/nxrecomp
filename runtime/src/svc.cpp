@@ -2,6 +2,7 @@
 // Unimplemented numbers abort naming the SVC.
 #include "nxrt/services.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 
@@ -62,6 +63,46 @@ std::string Process::dump_threads() {
     return out;
 }
 
+void Process::note_ipc(const char* service, const char* command, uint64_t ns) {
+    std::lock_guard<std::mutex> lk(ipc_prof_mtx_);
+    auto& e = ipc_prof_[std::string(service) + "::" + command];
+    e.first++; e.second += ns;
+}
+
+// Time per supervisor call (blocking waits included) of every thread, and per IPC command, since the previous report.
+std::string Process::profile_report(double seconds) {
+    std::string out;
+    char b[200];
+    {
+        std::lock_guard<std::mutex> lk(lock);
+        for (auto& t : threads_) {
+            if (!t->started || t->exited) continue;
+            std::vector<std::pair<uint64_t, int>> v;
+            for (int i = 0; i < 128; i++) { uint64_t dn = t->prof_n[i] - t->prof_prev_n[i]; if (dn) v.push_back({t->prof_ns[i] - t->prof_prev_ns[i], i}); }
+            if (v.empty()) continue;
+            std::sort(v.rbegin(), v.rend());
+            uint64_t calls = 0, ns = 0;
+            for (auto& e : v) { calls += t->prof_n[e.second] - t->prof_prev_n[e.second]; ns += e.first; }
+            std::snprintf(b, sizeof b, "  %s: %" PRIu64 " svc, %.2f s of %.0f s in svc, guest code/other %.2f s; top:", t->name.c_str(), calls, ns / 1e9, seconds, seconds - ns / 1e9);
+            out += b;
+            for (size_t i = 0; i < v.size() && i < 3; i++) {
+                int k = v[i].second;
+                std::snprintf(b, sizeof b, " %s x%" PRIu64 " %.2fs;", svc_name(uint32_t(k)), t->prof_n[k] - t->prof_prev_n[k], v[i].first / 1e9);
+                out += b;
+            }
+            out += "\n";
+            for (int i = 0; i < 128; i++) { t->prof_prev_n[i] = t->prof_n[i]; t->prof_prev_ns[i] = t->prof_ns[i]; }
+        }
+    }
+    std::map<std::string, std::pair<uint64_t, uint64_t>> ipc;
+    { std::lock_guard<std::mutex> lk(ipc_prof_mtx_); ipc.swap(ipc_prof_); }
+    std::vector<std::pair<uint64_t, std::string>> v;
+    for (auto& e : ipc) v.push_back({e.second.second, e.first});
+    std::sort(v.rbegin(), v.rend());
+    for (size_t i = 0; i < v.size() && i < 8; i++) { auto& e = ipc[v[i].second]; std::snprintf(b, sizeof b, "  ipc %-52s x%-7" PRIu64 " %.3f s\n", v[i].second.c_str(), e.first, e.second / 1e9); out += b; }
+    return out;
+}
+
 void Process::svc(KThread& t, uint32_t imm) {
     t.last_svc = imm;
     t.last_pc_hint = t.ctx.x[30];
@@ -72,7 +113,12 @@ void Process::svc(KThread& t, uint32_t imm) {
             t.name.c_str(), svc_name(imm), imm, t.ctx.x[0], t.ctx.x[1], t.ctx.x[2], t.ctx.x[3], t.ctx.x[30]);
     {
         ThreadPark::Scope in_runtime(t.park);
-        do_svc_(t, imm);
+        if (cfg.dump_seconds > 0 && imm < 128) {
+            auto t0 = std::chrono::steady_clock::now();
+            struct Done { KThread& t; uint32_t imm; std::chrono::steady_clock::time_point t0; ~Done() { t.prof_n[imm]++; t.prof_ns[imm] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()); } } done{t, imm, t0};
+            do_svc_(t, imm);
+        } else
+            do_svc_(t, imm);
     }
     if (cfg.trace_svc)
         log("svc", "[%s] < %s = 0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64, t.name.c_str(), svc_name(imm), t.ctx.x[0], t.ctx.x[1], t.ctx.x[2]);

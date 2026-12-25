@@ -320,6 +320,7 @@ int Process::run() {
                     std::string pk;
                     for (uint64_t a : cfg.peek) { char b[96]; uint64_t v = mem.is_mapped(a, 8) ? mem.read<uint64_t>(a) : ~0ull; std::snprintf(b, sizeof b, "  [0x%" PRIx64 "] = 0x%" PRIx64 "\n", a, v); pk += b; }
                     log("threads", "state after %d s (guest memory mapped %" PRIu64 " MiB, host rss %" PRIu64 " MiB):\n%s%s", ticks, mem.mapped_bytes() >> 20, host_resident_bytes() >> 20, dump_threads().c_str(), pk.c_str());
+                    log("profile", "last %d s:\n%s", cfg.dump_seconds, profile_report(cfg.dump_seconds).c_str());
                     lk.lock();
                 }
                 if (cfg.watchdog_seconds > 0 && idle == cfg.watchdog_seconds) {

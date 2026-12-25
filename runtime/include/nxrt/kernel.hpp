@@ -231,12 +231,17 @@ public:
     uint64_t wait_seq = 0;           // arrival order for FIFO ties
     uint64_t last_pc_hint = 0;       // lr at the last SVC, for diagnostics
     uint32_t last_svc = 0;
+    // --dump-threads profile: calls and wall time inside each supervisor call (written by the thread itself, read racily by the dumper)
+    uint64_t prof_n[128] = {}, prof_ns[128] = {}, prof_prev_n[128] = {}, prof_prev_ns[128] = {};
 
     ThreadPark park;   // svcSetThreadActivity
     HostThread host;
 };
 
 // Thrown (host exceptions) to unwind a guest thread's native stack.
+// Button name (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK, any case) to its npad bit.
+bool pad_button_bit(const std::string& name, uint64_t& bit);
+
 struct ThreadExit {};
 struct ProcessExit { int code; };
 
@@ -253,6 +258,7 @@ struct ProcessConfig {
     bool trace_svc = false;
     std::vector<uint64_t> peek;    // guest addresses whose u64 value is printed with every thread dump (debugging)
     std::vector<ScriptedInput> scripted_input;   // --press / --stick
+    std::string control_file;      // --control: pad commands appended to this file while the game runs (see runner.cpp)
     int verify_romfs_reads = 0;    // >0: compare that many romfs reads against the host files (fatal on mismatch)
     int dump_seconds = 0;          // >0: print every thread's wait state every this many seconds
     int watchdog_seconds = 0;      // >0: dump every thread's state when no SVC happened for this long
@@ -374,6 +380,8 @@ public:
     void request_exit(int code);
     bool terminating() const { return terminating_.load(); }
     std::string dump_threads();                         // one line per live thread: wait kind, last svc, lr
+    std::string profile_report(double seconds);         // --dump-threads: per thread time in supervisor calls and per IPC command since the last report
+    void note_ipc(const char* service, const char* command, uint64_t ns);
 
 private:
     void do_svc_(KThread& t, uint32_t imm);
@@ -388,6 +396,8 @@ private:
     uint64_t tls_next_ = layout::kTlsBase;
     std::atomic<bool> terminating_{false};
     std::atomic<uint64_t> svc_count_{0};
+    std::mutex ipc_prof_mtx_;
+    std::map<std::string, std::pair<uint64_t, uint64_t>> ipc_prof_;   // "service::command" -> calls, ns
     std::thread watchdog_;
     int exit_code_ = 0;
     bool exited_ = false;

@@ -32,6 +32,7 @@ const char* runner_usage() {
            "  --dump-threads <s> print every thread's wait state every <s> seconds\n"
            "  --press <BTN> <sec> <hold>   hold a pad button from <sec> seconds for <hold> seconds (repeatable; A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK)\n"
            "  --stick <lx> <ly> <sec> <hold> push the left stick (-1..1) in the same way (repeatable)\n"
+           "  --control <file>  read pad commands appended to <file> while the game runs, one per line, starting now: `press BTN HOLD`, `stick LX LY HOLD`\n"
            "  --verify-romfs-reads <n>  compare n sampled romfs reads with the host files, abort on mismatch\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
            "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
@@ -43,7 +44,7 @@ const char* runner_usage() {
            "  --poke <hexaddr>[/size] <value> <frame>  write the value (size 1, 2, 4 (default) or 8 bytes; decimal or 0x hex) into guest memory once <frame> frames have been presented\n";
 }
 
-static bool button_bit(const std::string& n, uint64_t& bit) {
+bool pad_button_bit(const std::string& n, uint64_t& bit) {
     static const struct { const char* n; uint64_t b; } t[] = {{"A", NPAD_A}, {"B", NPAD_B}, {"X", NPAD_X}, {"Y", NPAD_Y}, {"L", NPAD_L}, {"R", NPAD_R}, {"ZL", NPAD_ZL}, {"ZR", NPAD_ZR},
         {"PLUS", NPAD_Plus}, {"MINUS", NPAD_Minus}, {"UP", NPAD_Up}, {"DOWN", NPAD_Down}, {"LEFT", NPAD_Left}, {"RIGHT", NPAD_Right}, {"LSTICK", NPAD_StickL}, {"RSTICK", NPAD_StickR}};
     std::string u; for (char c : n) u.push_back(char(std::toupper((unsigned char)c)));
@@ -98,7 +99,7 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--press") {
             if (i + 3 >= argc) { err = "--press needs BUTTON SEC HOLD"; return false; }
             ScriptedInput si; std::string b = argv[++i];
-            if (!button_bit(b, si.buttons)) { err = "unknown button '" + b + "' (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK)"; return false; }
+            if (!pad_button_bit(b, si.buttons)) { err = "unknown button '" + b + "' (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK)"; return false; }
             si.at = std::atof(argv[++i]); si.hold = std::atof(argv[++i]);
             o.cfg.scripted_input.push_back(si);
         }
@@ -109,6 +110,7 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
             si.at = std::atof(argv[++i]); si.hold = std::atof(argv[++i]);
             o.cfg.scripted_input.push_back(si);
         }
+        else if (a == "--control") { if (!val(o.cfg.control_file)) return false; }
         else if (a == "--verify-romfs-reads") { std::string v; if (!val(v)) return false; o.cfg.verify_romfs_reads = std::atoi(v.c_str()); }
         else if (a == "--headless") o.cfg.headless = true;
         else if (a == "--log-services") o.cfg.log_services = true;
