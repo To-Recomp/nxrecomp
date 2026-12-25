@@ -13,6 +13,10 @@
 // {u32 hold type @8, u8 valid = 1 @0xC}, kept in step with SetNpadJoyHoldType. Layout read from the SDK's accessor; not verified on a console.
 #include "nxrt/service_list.hpp"
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 namespace nxrt {
 
@@ -38,9 +42,38 @@ struct HidState {
         std::memcpy(r + 8, &t, 4); r[0xC] = 1;
         shm->write(kJoyHoldRecord, r, sizeof r);
     }
+    // --control <file>: lines appended to the file while the game runs become scripted inputs that start now.
+    void poll_control() {
+        std::ifstream f(proc.cfg.control_file, std::ios::binary);
+        if (!f) return;
+        f.seekg(0, std::ios::end); std::streamoff end = f.tellg();
+        if (end < ctl_off) ctl_off = 0;
+        if (end == ctl_off) return;
+        std::string data(size_t(end - ctl_off), '\0');
+        f.seekg(ctl_off); f.read(data.data(), std::streamsize(data.size()));
+        size_t used = data.rfind('\n');
+        if (used == std::string::npos) return;                      // an unfinished line waits for its end
+        ctl_off += std::streamoff(used + 1);
+        // A Windows shell redirect writes UTF-16 with a byte order mark: keep the ASCII characters only.
+        std::string text; for (size_t i = 0; i <= used; i++) { unsigned char c = (unsigned char)data[i]; if (c == '\n' || c == '\t' || (c >= 0x20 && c < 0x7F)) text.push_back(char(c)); }
+        std::istringstream lines(text); std::string line;
+        while (std::getline(lines, line)) {
+            std::istringstream is(line); std::string cmd; is >> cmd;
+            ScriptedInput si; si.at = pad_time();
+            if (cmd == "press") { std::string b; if (is >> b >> si.hold && pad_button_bit(b, si.buttons)) proc.cfg.scripted_input.push_back(si); }
+            else if (cmd == "stick") { double x, y; if (is >> x >> y >> si.hold) { si.has_stick = true; si.lx = int(x * 32767); si.ly = int(y * 32767); proc.cfg.scripted_input.push_back(si); } }
+        }
+    }
+    double pad_time() const { return proc.cfg.pad_clock_frames ? double(proc.frames.load()) : double(proc.ns_since_start()) / 1e9; }
+    std::streamoff ctl_off = -1;
     void run() {
         auto next = std::chrono::steady_clock::now();
+        int tick = 0;
         while (!stop) {
+            if (!proc.cfg.control_file.empty() && tick++ % 6 == 0) {
+                if (ctl_off < 0) { std::ifstream f(proc.cfg.control_file, std::ios::binary | std::ios::ate); ctl_off = f ? std::streamoff(f.tellg()) : 0; }   // only lines added after the start count
+                poll_control();
+            }
             if (active) update();
             next += proc.real_us(16667);
             std::this_thread::sleep_until(next);
@@ -52,7 +85,7 @@ struct HidState {
         // A console always has a controller (the attached Joy-Cons): without one the game pauses with a "controller
         // disconnected" box, so the pad is reported connected even when the host has none (buttons then read as released).
         pad.connected = true;
-        double t = proc.cfg.pad_clock_frames ? double(proc.frames.load()) : double(proc.ns_since_start()) / 1e9;
+        double t = pad_time();
         for (const auto& s : proc.cfg.scripted_input) {
             if (t < s.at || t >= s.at + s.hold) continue;
             pad.connected = true; pad.buttons |= s.buttons;

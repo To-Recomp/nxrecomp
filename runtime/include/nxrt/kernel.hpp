@@ -237,6 +237,9 @@ public:
 };
 
 // Thrown (host exceptions) to unwind a guest thread's native stack.
+// Button name (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK, any case) to its npad bit.
+bool pad_button_bit(const std::string& name, uint64_t& bit);
+
 struct ThreadExit {};
 struct ProcessExit { int code; };
 
@@ -253,6 +256,7 @@ struct ProcessConfig {
     bool trace_svc = false;
     std::vector<uint64_t> peek;    // guest addresses whose u64 value is printed with every thread dump (debugging)
     std::vector<ScriptedInput> scripted_input;   // --press / --stick
+    std::string control_file;      // --control: pad commands appended to this file while the game runs (see runner.cpp)
     int verify_romfs_reads = 0;    // >0: compare that many romfs reads against the host files (fatal on mismatch)
     int dump_seconds = 0;          // >0: print every thread's wait state every this many seconds
     int watchdog_seconds = 0;      // >0: dump every thread's state when no SVC happened for this long
