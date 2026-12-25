@@ -1058,7 +1058,11 @@ void Gpu::exec(const Cmd& c) {
     case Op::ClearColor: { uint32_t bits[4]; std::memcpy(bits, c.state, 16); clear_color(int(c.a[0]), bits, int(c.u), char(c.a[1])); break; }
     case Op::ClearDepthStencil: {
         apply_framebuffer(); apply_fixed_state();
-        if (!s.depth_rt.tex) die("depth/stencil clear without a depth/stencil target");
+        if (!s.depth_rt.tex) {   // no depth buffer bound: the hardware has nothing to clear (the title 1.3.1 clears before a pass without one)
+            static bool warned = false;
+            if (!warned) { warned = true; std::fprintf(stderr, "[nvn] depth/stencil clear without a depth/stencil target ignored\n"); }
+            break;
+        }
         const FormatInfo& df = format_info(s.depth_rt.tex->d.format);
         float depth = c.f(0); int stencil = int(c.a[2]);
         gl_.glDepthMask(c.a[1] != 0); gl_.glStencilMaskSeparate(GL_FRONT_AND_BACK, uint32_t(c.a[3]));
