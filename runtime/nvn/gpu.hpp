@@ -12,6 +12,7 @@
 #include "gl_api.hpp"
 #include "gl_context.hpp"
 #include "nvn_state.hpp"
+#include "profile.hpp"
 
 namespace nxrt::nvn {
 
@@ -19,9 +20,9 @@ class Gpu {
 public:
     explicit Gpu(Nvn& n);
     ~Gpu();
-    bool start(std::string& err);                 // creates the context on the worker thread
+    bool start(std::string& err);                 // creates the context on the worker thread, and starts the display thread
     void post(std::function<void()> f);           // runs after everything posted before
-    void finish();                                // blocks until the worker has run everything posted so far
+    void finish();                                // blocks until the worker has run everything posted so far and the display thread has shown every queued frame
     void run_list(std::shared_ptr<const CmdList> l);          // GPU thread: execute a recorded list
     void present(std::shared_ptr<WindowObj> w, int index, int interval);   // GPU thread
     // GPU thread only
@@ -32,7 +33,10 @@ public:
     const gl::Api& api() const { return gl_; }
     uint64_t frames_presented() const { return frames_; }
     uint8_t* mem;
-    void begin_submit() { st_cache_clear(); }
+    void fence(std::shared_ptr<SyncObj> s);                 // GPU thread: signal `s` when everything issued to GL so far has completed (does not block the worker)
+    void wait_sync(const std::shared_ptr<SyncObj>& s);       // GPU thread: block until `s` is signaled (keeps polling GL fences, which it may be waiting for)
+    void submit(std::shared_ptr<const CmdList> l);   // GPU thread: one nvnQueueSubmitCommands (fresh upload cache, then run_list)
+    Profiler* profiler() { return prof_.get(); }     // null unless --profile
 
 private:
     struct Range { uint64_t addr = 0, size = 0; };
@@ -44,7 +48,7 @@ private:
     void trace_begin();
     void trace_end(const char* what, uint32_t mode, int count);
     uint32_t trace_query_ = 0;
-    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1, min_draws = 0; bool no_a2c = false, stats = false, no_cull = false, no_depth = false, flip_front = false; FILE* trace = nullptr; std::string dump_rt; } dbg_;
+    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1, min_draws = 0; bool no_a2c = false, stats = false, no_cull = false, no_depth = false, flip_front = false, no_cache = false, sync_fences = false; FILE* trace = nullptr; std::string dump_rt; } dbg_;
     std::chrono::steady_clock::time_point stats_t_ = std::chrono::steady_clock::now(); uint64_t stats_frames_ = 0; static inline std::atomic<uint64_t> retired_total_{0};
     uint64_t draw_frame_ = ~0ull; uint32_t draw_idx_ = 0; int cur_draw_idx_ = 0; bool cur_draw_active_ = false, tracing_ = false;
     std::string draw_tex_;
@@ -54,6 +58,8 @@ private:
     uint32_t bind_logs_ = 0;
     void apply_and_prepare_draw(bool indexed);
     void apply_fixed_state();
+    void bind_unit(uint32_t unit, uint32_t tex, uint32_t sampler);
+    void reset_shadows();
     void apply_framebuffer();
     uint32_t ensure_texture(TextureObj& t);
     uint32_t texture_for_view(TextureObj& t, const ViewDesc& v);
@@ -75,6 +81,12 @@ public:
     static void NXGL_CALL gl_debug_cb(unsigned source, unsigned type, unsigned id, unsigned severity, int length, const char* msg, const void* user);
     void finish_gl(const char* why);
 private:
+    struct PendingFence { void* gl_sync; std::shared_ptr<SyncObj> obj; };
+    std::deque<PendingFence> fences_;                        // GPU thread: fences issued by fence(), in order
+    std::deque<void*> frame_fences_;                         // GPU thread: one GL fence per presented frame, to bound how far the GPU may lag
+    void poll_fences();                                      // signals the completed fences at the front (non-blocking)
+    void wait_front_fence(std::chrono::nanoseconds max);     // blocks in GL up to `max` for the oldest pending fence, then polls
+
     void draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance);
     void draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance);
     void clear_color(int index, const uint32_t* bits, int mask, char kind);
@@ -96,8 +108,20 @@ private:
     std::deque<std::function<void()>> q_;
     bool stop_ = false;
     std::promise<std::string> started_;
-    std::atomic<uint64_t> frames_{0};
-    std::chrono::steady_clock::time_point t0_, next_present_;
+    std::atomic<uint64_t> frames_{0};                        // frames shown so far (display thread)
+    std::atomic<size_t> stat_views_{0}, stat_fbos_{0}, stat_samplers_{0};      // sizes of the GPU thread's caches for the stats line of the display thread
+    uint64_t present_seq_ = 0;                               // GPU thread: number of the next frame handed to the display thread
+    // Display thread: waits for each frame's turn (present interval), hands it to the presenter and gives the window texture back to the game, so that
+    // the worker is never asleep and keeps playing commands and polling fences while a frame waits for the screen.
+    struct ShownFrame { std::shared_ptr<WindowObj> w; std::vector<uint8_t> px; uint32_t width = 0, height = 0; uint64_t seq = 0; int interval = 0; bool wanted = false; };
+    std::thread disp_th_;
+    std::mutex dm_; std::condition_variable dcv_, dcv_idle_;
+    std::deque<ShownFrame> dq_; bool dstop_ = false, d_busy_ = false;
+    void display_loop();
+    void drain_display();
+    std::chrono::steady_clock::time_point t0_;
+    PresentPacer pacer_{std::chrono::steady_clock::now()};
+    std::unique_ptr<Profiler> prof_;
     bool screenshot_done_ = false;
     std::unique_ptr<State> st_;
     uint32_t ubo_align_ = 256, max_ubo_bindings_ = 36;

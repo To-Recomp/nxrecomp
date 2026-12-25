@@ -28,4 +28,9 @@ private:
     bool started_ = false, done_ = false;
 };
 
+// Windows: ask for 1 ms timer ticks for this process (the default of 15.6 ms rounds every sleep and timed wait up to the next tick, which breaks a 16.7 ms
+// frame cadence) and opt out of the Windows 11 rule that ignores that request for processes without a visible window. No-op elsewhere, and with
+// NXRT_DEFAULT_TIMER=1 (to compare against the system default).
+void raise_timer_resolution();
+
 } // namespace nxrt

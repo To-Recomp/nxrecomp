@@ -59,8 +59,11 @@ struct Config {
     double screenshot_after = 0;
     std::string screenshot_file;
     bool log = false;                          // trace every NVN call that is not a plain getter/setter
+    int present_interval = 0;                  // --present-interval N: present every N display refreshes whatever the game asks (0: as asked)
+    double profile_seconds = 0;                // --profile SEC: print the per-phase frame time report every SEC seconds (docs/PERF.md)
     // Test accelerators (nx-run --time-scale / --no-present / --pad-clock frames / --poke).
     double time_scale = 1.0;                   // present pacing runs this many times faster
+    int screenshot_burst = 1;                  // --screenshot-burst N: write N consecutive frames each time a screenshot is due (the file name needs %d)
     bool screenshot_by_frame = false;          // screenshot_after is a frame number (and periodic ones are numbered by frame), not seconds
     std::function<void(uint64_t)> on_frame;    // called on the GPU thread after frame `n` (0-based) was presented or skipped
 };
