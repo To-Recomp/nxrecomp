@@ -92,5 +92,28 @@ int main() {
         g.call("nvnQueueFinish", {r.queue});
         CHECK(near4(px(r.read(rt, W, H), W, 9, 9), {0, 255, 0, 255}));        // the draw behind the fence ran
     }
+    {   // Presents are shown by the display thread on the present interval (2 refreshes = 33.3 ms): five frames take at least four intervals, the first is shown at
+        // once, and every frame reaches the presenter. Without pacing they would all be shown within a few milliseconds.
+        uint64_t t1 = r.texture(NVN_TEXTURE_TARGET_2D, 16, 8, 1, NVN_FORMAT_RGBA8, 1, NVN_TEXTURE_FLAGS_DISPLAY), t2 = r.texture(NVN_TEXTURE_TARGET_2D, 16, 8, 1, NVN_FORMAT_RGBA8, 1, NVN_TEXTURE_FLAGS_DISPLAY);
+        uint64_t wb = g.alloc(kSizeWindowBuilder), win = g.alloc(kSizeWindow), arr = g.alloc(16), sync = g.alloc(kSizeSync), idx = g.alloc(8);
+        g.P<uint64_t>(arr)[0] = t1; g.P<uint64_t>(arr)[1] = t2;
+        g.call("nvnWindowBuilderSetDevice", {wb, r.dev}); g.call("nvnWindowBuilderSetDefaults", {wb});
+        g.call("nvnWindowBuilderSetTextures", {wb, 2, arr}); g.call("nvnWindowBuilderSetPresentInterval", {wb, 2});
+        CHECK_EQ(g.call("nvnWindowInitialize", {win, wb}), 1ull);
+        g.call("nvnSyncInitialize", {sync, r.dev});
+        const int before = g.frames;
+        auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < 5; f++) {
+            CHECK_EQ(g.call("nvnWindowAcquireTexture", {win, sync, idx}), 0ull);
+            g.call("nvnQueuePresentTexture", {r.queue, win, uint64_t(*g.P<int>(idx))});
+        }
+        auto issued = std::chrono::steady_clock::now() - t0;
+        g.call("nvnQueueFinish", {r.queue});
+        auto total = std::chrono::steady_clock::now() - t0;
+        CHECK_EQ(g.frames - before, 5);
+        CHECK(total >= std::chrono::milliseconds(125));          // 4 intervals of 33.3 ms
+        CHECK(total < std::chrono::milliseconds(1500));
+        CHECK(issued < total);                                    // the guest ran ahead of the screen (two textures in flight) instead of sleeping per frame
+    }
     TEST_MAIN_END();
 }
