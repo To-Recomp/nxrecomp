@@ -1,0 +1,1289 @@
+{
+ "signatures": {},
+ "steps": [
+  {
+   "do": "until",
+   "name": "title",
+   "signature": "title",
+   "timeout": 20000,
+   "shot": "title"
+  },
+  {
+   "do": "press",
+   "name": "title: any button",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "until",
+   "name": "first agreement",
+   "signature": "agreement",
+   "timeout": 3000,
+   "shot": "eula-page1"
+  },
+  {
+   "do": "press",
+   "name": "focus the page selector",
+   "button": "UP",
+   "hold": 6
+  },
+  {
+   "do": "pages",
+   "name": "user agreement pages",
+   "button": "RIGHT",
+   "hold": 6,
+   "count": "$eula_pages",
+   "shot": "eula-last-page"
+  },
+  {
+   "do": "press",
+   "name": "focus Accept",
+   "button": "DOWN",
+   "hold": 6
+  },
+  {
+   "do": "press",
+   "name": "accept",
+   "button": "A",
+   "hold": 6
+  },
+  {
+   "do": "until",
+   "name": "second agreement",
+   "signature": "agreement",
+   "changed_first": true,
+   "timeout": 3000,
+   "shot": "privacy-page1"
+  },
+  {
+   "do": "press",
+   "button": "UP",
+   "hold": 6
+  },
+  {
+   "do": "pages",
+   "name": "privacy policy pages",
+   "button": "RIGHT",
+   "hold": 6,
+   "count": "$privacy_pages"
+  },
+  {
+   "do": "press",
+   "button": "DOWN",
+   "hold": 6
+  },
+  {
+   "do": "press",
+   "name": "accept",
+   "button": "A",
+   "hold": 6
+  },
+  {
+   "do": "wait",
+   "name": "main menu fades in",
+   "frames": 900,
+   "shot": "main-menu"
+  },
+  {
+   "do": "press",
+   "name": "New Game",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "until",
+   "name": "change game settings?",
+   "signature": "settings_prompt",
+   "timeout": 3000,
+   "shot": "settings-prompt"
+  },
+  {
+   "do": "press",
+   "name": "not now",
+   "button": "DOWN",
+   "hold": 6
+  },
+  {
+   "do": "press",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "mash",
+   "name": "opening movie and classroom talk",
+   "button": "A",
+   "period": 40,
+   "hold": 5,
+   "until": "classroom_free",
+   "timeout": 30000,
+   "shot": "classroom"
+  },
+  {
+   "do": "moves",
+   "name": "classroom: to the door",
+   "moves": [
+    {
+     "at": 0,
+     "stick": [
+      -1.0,
+      0.0
+     ],
+     "hold": 500
+    },
+    {
+     "at": 510,
+     "stick": [
+      -1.0,
+      -1.0
+     ],
+     "hold": 250
+    },
+    {
+     "at": 770,
+     "stick": [
+      -1.0,
+      0.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 1080,
+     "stick": [
+      -1.0,
+      1.0
+     ],
+     "hold": 250
+    }
+   ],
+   "span": 1400
+  },
+  {
+   "do": "moves",
+   "name": "village talk",
+   "moves": [
+    {
+     "at": 0,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 40,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 80,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 120,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 160,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 200,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 240,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 280,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 320,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 360,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 400,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 440,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 480,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 520,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 560,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 600,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 640,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 680,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 720,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 760,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 800,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 840,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 880,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 920,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 960,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1000,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1040,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1080,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1120,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1160,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1200,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1240,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1280,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1320,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1360,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1400,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1440,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1480,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1520,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1560,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1600,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1640,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1680,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1720,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1760,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1800,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1840,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1880,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1920,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 1960,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2100,
+     "button": "MINUS",
+     "hold": 8
+    },
+    {
+     "at": 2200,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2240,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2280,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2320,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2360,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2400,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2440,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2480,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2520,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2560,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2600,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2640,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2680,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2720,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2760,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2800,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2840,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 2880,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 3000,
+     "stick": [
+      -1.0,
+      0.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 3310,
+     "stick": [
+      -1.0,
+      1.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 3620,
+     "stick": [
+      -1.0,
+      0.0
+     ],
+     "hold": 200
+    },
+    {
+     "at": 3900,
+     "stick": [
+      0.0,
+      1.0
+     ],
+     "hold": 500
+    },
+    {
+     "at": 4420,
+     "stick": [
+      -1.0,
+      1.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 4740,
+     "stick": [
+      0.0,
+      1.0
+     ],
+     "hold": 500
+    },
+    {
+     "at": 5300,
+     "stick": [
+      -1.0,
+      1.0
+     ],
+     "hold": 200
+    },
+    {
+     "at": 5520,
+     "stick": [
+      0.0,
+      1.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 5840,
+     "stick": [
+      -1.0,
+      0.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 6160,
+     "stick": [
+      0.0,
+      -1.0
+     ],
+     "hold": 300
+    },
+    {
+     "at": 6400,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6435,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6470,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6505,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6540,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6575,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6610,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6645,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6680,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6715,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6750,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6785,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6820,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6855,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6890,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6925,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6960,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 6995,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7030,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7065,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7100,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7135,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7170,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7205,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7240,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7275,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7310,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7345,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7380,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7415,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7450,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7485,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7520,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7555,
+     "button": "A",
+     "hold": 5
+    },
+    {
+     "at": 7590,
+     "button": "A",
+     "hold": 5
+    }
+   ],
+   "span": 7600,
+   "shot": "village"
+  },
+  {
+   "do": "moves",
+   "name": "to the field",
+   "moves": [
+    {
+     "at": 0,
+     "stick": [
+      1.0,
+      0.0
+     ],
+     "hold": 260
+    },
+    {
+     "at": 400,
+     "stick": [
+      -1.0,
+      0.12
+     ],
+     "hold": 30
+    },
+    {
+     "at": 500,
+     "stick": [
+      1.0,
+      1.0
+     ],
+     "hold": 22
+    },
+    {
+     "at": 550,
+     "stick": [
+      0.3,
+      1.0
+     ],
+     "hold": 15
+    },
+    {
+     "at": 600,
+     "stick": [
+      0.0,
+      1.0
+     ],
+     "hold": 15
+    }
+   ],
+   "span": 800
+  },
+  {
+   "do": "moves",
+   "name": "first battle",
+   "moves": [
+    {
+     "at": 0,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 40,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 80,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 120,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 160,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 200,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 240,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 280,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 320,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 360,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 400,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 440,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 480,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 520,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 560,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 600,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 640,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 680,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 720,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 760,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 800,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 840,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 880,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 920,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 960,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1000,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1040,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1080,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1120,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1160,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1200,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1240,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1280,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1320,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1360,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1400,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1440,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1480,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1520,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1560,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1600,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1640,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1680,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1720,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1760,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1800,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1840,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1880,
+     "button": "A",
+     "hold": 8
+    }
+   ],
+   "span": 1900,
+   "shot": "battle"
+  },
+  {
+   "do": "moves",
+   "name": "battle end",
+   "moves": [
+    {
+     "at": 20,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 60,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 100,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 140,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 180,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 220,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 260,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 300,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 340,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 380,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 420,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 460,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 500,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 540,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 580,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 620,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 660,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 700,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 740,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 780,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 820,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 860,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 900,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 940,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 980,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1020,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1060,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1100,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1140,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 1180,
+     "button": "A",
+     "hold": 8
+    }
+   ],
+   "span": 1300,
+   "shot": "battle-won"
+  },
+  {
+   "do": "moves",
+   "name": "to the Memory Circle",
+   "moves": [
+    {
+     "at": 700,
+     "stick": [
+      -1.0,
+      -0.15
+     ],
+     "hold": 28
+    },
+    {
+     "at": 750,
+     "stick": [
+      -0.6,
+      -1.0
+     ],
+     "hold": 6
+    },
+    {
+     "at": 800,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 860,
+     "button": "A",
+     "hold": 8
+    }
+   ],
+   "span": 1000,
+   "shot": "memory-circle"
+  },
+  {
+   "do": "moves",
+   "name": "save",
+   "moves": [
+    {
+     "at": 0,
+     "button": "PLUS",
+     "hold": 8
+    },
+    {
+     "at": 200,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 350,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 500,
+     "button": "A",
+     "hold": 8
+    },
+    {
+     "at": 650,
+     "button": "A",
+     "hold": 8
+    }
+   ],
+   "span": 700,
+   "shot": "saved"
+  }
+ ]
+}

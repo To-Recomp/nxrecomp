@@ -5,3 +5,4 @@
 *.bin
 *.img
 build/
+__pycache__/

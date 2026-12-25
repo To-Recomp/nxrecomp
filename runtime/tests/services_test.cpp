@@ -280,6 +280,15 @@ void test_hid() {
         for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); ok = held(NPAD_Y); }
         CHECK(ok);
         int32_t cx; shm->read(entries + rd64(lifo + 16) * 0x30 + 24, &cx, 4); CHECK_EQ(cx, 32767);
+        // an absolute start time: a press scheduled far ahead is not held now, one whose time has come is
+        s.p->cfg.scripted_input.clear();
+        { std::ofstream o(path, std::ios::app); o << "press X 3600 100000\n"; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!held(NPAD_X));
+        { std::ofstream o(path, std::ios::app); o << "press X 3600 0.001\n"; }
+        ok = false;
+        for (int i = 0; i < 500 && !ok; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); ok = held(NPAD_X); }
+        CHECK(ok);
         s.p->cfg.control_file.clear(); s.p->cfg.scripted_input.clear();
         std::filesystem::remove(path);
     }

@@ -60,8 +60,10 @@ struct HidState {
         while (std::getline(lines, line)) {
             std::istringstream is(line); std::string cmd; is >> cmd;
             ScriptedInput si; si.at = pad_time();
-            if (cmd == "press") { std::string b; if (is >> b >> si.hold && pad_button_bit(b, si.buttons)) proc.cfg.scripted_input.push_back(si); }
-            else if (cmd == "stick") { double x, y; if (is >> x >> y >> si.hold) { si.has_stick = true; si.lx = int(x * 32767); si.ly = int(y * 32767); proc.cfg.scripted_input.push_back(si); } }
+            // An optional last number is the absolute time (frame number with --pad-clock frames) the input starts at: a driver that reads the
+            // game's pictures schedules a little ahead, and the same inputs replay exactly as --press/--stick on a machine it cannot drive.
+            if (cmd == "press") { std::string b; if (is >> b >> si.hold && pad_button_bit(b, si.buttons)) { double at; if (is >> at) si.at = at; proc.cfg.scripted_input.push_back(si); } }
+            else if (cmd == "stick") { double x, y; if (is >> x >> y >> si.hold) { si.has_stick = true; si.lx = int(x * 32767); si.ly = int(y * 32767); double at; if (is >> at) si.at = at; proc.cfg.scripted_input.push_back(si); } }
         }
     }
     double pad_time() const { return proc.cfg.pad_clock_frames ? double(proc.frames.load()) : double(proc.ns_since_start()) / 1e9; }

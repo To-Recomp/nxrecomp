@@ -50,6 +50,9 @@ if(Python3_FOUND)
   add_test(NAME difftest_quick COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/difftest.py
            --nxgen $<TARGET_FILE:nx-gen> --root ${CMAKE_SOURCE_DIR} --work ${CMAKE_BINARY_DIR}/difftest --words 4 --states 3)
   set_tests_properties(difftest_quick PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
+  # The route driver against a fake game (skipped without Pillow/numpy, and on Windows where the fake game is a shell script).
+  add_test(NAME route_driver_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/route_driver_test.py ${CMAKE_SOURCE_DIR}/tools/routes/nx_route.py)
+  set_tests_properties(route_driver_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
 
 # Differential test runner (tools/difftest.py): -DNXRT_DIFFTEST_GEN_DIR=<dir with t_*.cpp from nx-gen --test-words>

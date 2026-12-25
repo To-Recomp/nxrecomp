@@ -1,0 +1,56 @@
+{
+ "steps": [
+  {
+   "do": "until",
+   "name": "title",
+   "signature": "title",
+   "timeout": 20000,
+   "shot": "title"
+  },
+  {
+   "do": "press",
+   "name": "title: any button",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "name": "main menu fades in",
+   "frames": 900,
+   "shot": "main-menu"
+  },
+  {
+   "do": "press",
+   "name": "Load Game",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "frames": 300,
+   "shot": "load-list"
+  },
+  {
+   "do": "press",
+   "name": "the slot",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "frames": 300
+  },
+  {
+   "do": "press",
+   "name": "confirm",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "name": "the field resumes",
+   "frames": 900,
+   "shot": "loaded"
+  }
+ ]
+}
