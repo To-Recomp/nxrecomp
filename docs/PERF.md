@@ -13,34 +13,51 @@ Nothing in the route asks for 60. The game's logic follows the clock, not the fr
 `--present-interval 1` presents every refresh instead: the game then renders 60 frames per second. This is an enhancement, not what the real game does; it is
 off by default. A frame-numbered route needs `tools/routes/scale-route.py 2 route.args` in that mode.
 
+## Native rate: 30 fps in every scene, including battle and field
+
+The histogram of `--profile` over the whole save route (Linux, real time, final build) is `2: N` in every window: movie 4194 frames, classroom 9600, village
+1800, first battle 1800 (windows of 20 s, all asked for interval 2). The port runs them at 30.0 fps. `--present-interval 1` is an **opt-in high-refresh mode**
+(60 fps), not what the real game does. Caveat: the game's logic follows the clock (movie, title and text timing double their frame counts), so a
+frame-numbered route must be scaled (`tools/routes/scale-route.py 2`), and a scripted story event can desynchronise: with the scaled route the first
+battle was never reached on Linux or Windows (also not by 15 000 frames of walking in `route3`, i.e. no encounter), so **battle at 60 fps is not measured**.
+
 ## Measured (route `symphonia-usa-save.args`, headless, `--no-present`, real time, 20 s windows)
 
-Linux (Ryzen, RX 7800 XT), default (game asks for 30 fps), before the changes below:
+Linux (Ryzen, RX 7800 XT), native 30 fps, final build (ms per frame; the GPU thread does exec, then waits for the GL fence):
 
-| scene | fps | worker exec | GL fence wait | pacing sleep |
+| scene | fps | p99 frame | exec | GL fence wait (GPU) |
 |---|---|---|---|---|
-| movie | 29.9 | 0.6 ms | 2.9 ms | 29.8 ms |
-| classroom | 30.0 | 2.5 | 4.9 | 25.9 |
-| village | 30.0 | 1.9 | 4.9 | 26.5 |
-| battle | 29.8 | 4.0 | 5.6 | 23.9 |
+| movie | 30.0 | 33.4 ms | 0.5 | 3.1 |
+| classroom | 30.0 | 33.4 | 1.8 | 5.9 |
+| village | 30.0 | 33.4 | 1.9 | 6.9 |
+| battle | 30.0 | 33.5 | 4.4 | 6.4 |
 
-Frame work (exec + fence wait) is at most 10 ms of the 33 ms frame. With time scale 4 the same build reached 118 fps (movie, classroom, village) and 99-110
-fps (battle), so 60 fps has about 1.7x headroom on Linux.
+Before the changes (same machine): 29.9 / 30.0 / 30.0 / 29.8 fps; battle exec 4.0 ms + fence wait 5.6 ms. With `--time-scale 4` (capacity test, not real time)
+the old build reached 118 fps (movie, classroom, village) and 99-110 fps (battle), i.e. about 1.7x headroom over 60 in battle.
 
-`--present-interval 1`, real time (`tools/routes/scale-route.py 2`), after the changes (async fences, state caches, display thread):
+`--present-interval 1`, real time, route scaled by 2, final build (battle excluded, see above):
 
-| scene | Linux fps (p99 frame) | Windows i7-6700K / GTX 980 fps (p99 frame) |
+| scene | Linux fps (p99 frame) | Windows i7-6700K / GTX 980 fps (p99 frame) | Windows exec per frame |
+|---|---|---|---|
+| movie | 59.9 (16.7 ms) | 59.5 (17.0) | 2.5 ms |
+| classroom | 60.0 (16.8) | 59.9 (17.9) | 4.7 |
+| field/village | 60.0 (16.7) | 59.9 (17.0) | 3.3 |
+
+Windows before/after at `--present-interval 1` (same exe; before = `NXRT_NVN_SYNC_FENCES=1 NXRT_NVN_NO_STATE_CACHE=1 NXRT_DEFAULT_TIMER=1`):
+
+| scene | before fps (frame ms) | after fps (frame ms) |
 |---|---|---|
-| movie | 59.8 (16.8 ms) | 59.5 (19.9 ms) |
-| classroom | 59.9 (16.8) | 59.8 (17.9) |
-| village | 59.9-60.0 (16.8) | 59.8 (17.9) |
+| movie | 58.7 (17.0) | 59.5 (16.7) |
+| classroom | 44.1 (22.7) | 59.9 (16.7) |
+| field | 47.6 (21.0) | 59.9 (16.7) |
 
-Windows per frame at 60 fps: exec 4.7 ms (classroom), 3.9 ms (village), pacing slack 11.5-12 ms. Linux with the old fence code at 60 fps: GL fence wait
-5.6-6.3 ms, slack about 9 ms; with async fences the worker no longer waits for the GPU (slack 14.6 ms).
+At the game's native 30 fps both are 30 (the game paces itself); the gain shows only in the high-refresh mode.
 
-**Not measured / open**: battle at 60 fps (the 2x route does not meet a random encounter; the ratio above is only the time-scaled capacity), the Windows
-before/after table (the legacy-toggle run was cancelled), windowed presentation (`--readback` only measures the read-back), title scene on its own.
-Reproduce the old behaviour with `NXRT_NVN_SYNC_FENCES=1 NXRT_NVN_NO_STATE_CACHE=1 NXRT_DEFAULT_TIMER=1`.
+Not measured: battle at 60 fps, windowed presentation (`--readback` only measures the read-back; the Windows host has no logged-in desktop), the title
+screen alone. Reproduce the old behaviour with `NXRT_NVN_SYNC_FENCES=1 NXRT_NVN_NO_STATE_CACHE=1 NXRT_DEFAULT_TIMER=1`.
+
+Verification of the tests: `nvn_cache_test` fails when the invalidation of cached state after clears is removed (the draw after a red-only clear keeps the
+red-only mask) and when the display thread does not wait for the present interval; the whole ctest (19 tests) passes.
 
 ## What changed
 
