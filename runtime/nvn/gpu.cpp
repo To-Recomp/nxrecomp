@@ -121,6 +121,8 @@ struct Gpu::State {
     uint64_t draws = 0;
 };
 
+static constexpr int kTraceNever = 1 << 30;     // TRACE_AFTER while NXRT_NVN_TRACE_FILE has not appeared
+
 Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>()) {
     // Debug aids (environment): NXRT_NVN_DRAW_TRACE=<file> per-draw trace, NXRT_NVN_TRACE_FRAME=<n> restrict tracing/skipping to presented frame n,
     // NXRT_NVN_SKIP_DRAW=<i> / NXRT_NVN_ONLY_DRAW=<i> skip / keep only draw i of that frame, NXRT_NVN_NO_A2C=1 ignores alpha-to-coverage.
@@ -131,6 +133,25 @@ Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>(
     t_start_ = std::chrono::steady_clock::now();
     if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
     if (const char* d = std::getenv("NXRT_NVN_DUMP_RT")) dbg_.dump_rt = d;
+    if (const char* t = std::getenv("NXRT_NVN_TRACE_FILE")) dbg_.trigger = t;
+    if (!dbg_.trigger.empty() && dbg_.after < 0 && dbg_.frame < 0) dbg_.after = kTraceNever;   // nothing is traced until the file appears
+}
+// NXRT_NVN_TRACE_FILE=<path>: when the file exists (create it while the game shows the screen of interest) it is removed and the next frame (or the
+// next one with TRACE_MIN_DRAWS draws) is traced, as if TRACE_AFTER had just elapsed. Polled at most four times a second.
+void Gpu::poll_trace_trigger() {
+    if (dbg_.trigger.empty()) return;
+    if (trace_armed_ && dbg_.frame >= 0 && frames_.load() > uint64_t(dbg_.frame) + 1) {    // the traced frame is over: wait for the next file
+        trace_armed_ = false; dbg_.frame = -1; dbg_.after = kTraceNever;
+    }
+    if (dbg_.after != kTraceNever || dbg_.frame >= 0) return;
+    static auto last = std::chrono::steady_clock::time_point{};
+    auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::milliseconds(250)) return;
+    last = now;
+    if (FILE* f = std::fopen(dbg_.trigger.c_str(), "rb")) {
+        std::fclose(f); std::remove(dbg_.trigger.c_str());
+        dbg_.after = 0; trace_armed_ = true;
+    }
 }
 Gpu::~Gpu() {
     { std::lock_guard<std::mutex> lk(m_); stop_ = true; }
@@ -764,6 +785,7 @@ static VAttr vertex_attr(Gpu* g, uint32_t fmt, const char* what) {
 
 void Gpu::draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance) {
     note_draw({frames_.load(), false, mode, 0, count, first, instances, base_instance, 0, st_->prog[0], st_->prog[1]});
+    trace_vertex_ = first;
     State& s = *st_;
     if (mode == NVN_DRAW_PRIMITIVE_QUADS) {
         std::vector<uint32_t> idx;
@@ -814,6 +836,7 @@ void Gpu::dump_recent() {
 void Gpu::draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance) {
     State& s = *st_;
     note_draw({frames_.load(), true, mode, type, count, base_vertex, instances, base_instance, addr, s.prog[0], s.prog[1]});
+    trace_vertex_ = base_vertex;
     uint32_t isz = index_size(type);
     uint64_t bytes = uint64_t(count) * isz;
     if (dbg_.trace && cur_draw_active_) {
@@ -885,6 +908,7 @@ void Gpu::copy_texture_to_texture(const Cmd& c) {
 void Gpu::run_list(std::shared_ptr<const CmdList> l) {
     list_epoch_++;
     uint32_t draws = 0, clears = 0, copies = 0;
+    poll_trace_trigger();
     if (dbg_.min_draws > 0 && dbg_.frame < 0 && dbg_.after >= 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) {
         int n = 0;                                      // NXRT_NVN_TRACE_MIN_DRAWS=<n>: trace the first frame, at or after TRACE_AFTER, whose list has at least n draws
         for (const Cmd& c : *l) if (c.op == Op::DrawArrays || c.op == Op::DrawElements) n++;
@@ -940,6 +964,13 @@ void Gpu::trace_end(const char* what, uint32_t mode, int count) {
             const VertexAttribData& a = s.attr[i]; const Range& r = s.vbuf[a.stream & 15];
             std::fprintf(dbg_.trace, "  attr %d format 0x%x (%s) offset %u stream %u stride %u divisor %u buffer 0x%llx+%llu first:", i, a.format, format_info(a.format).name, a.offset, a.stream, s.stream[a.stream & 15].stride, s.stream[a.stream & 15].divisor, (unsigned long long)r.addr, (unsigned long long)r.size);
             if (r.size >= uint64_t(a.offset) + 16) for (int b = 0; b < 16; b++) std::fprintf(dbg_.trace, " %02x", mem[r.addr + a.offset + uint64_t(b)]);
+            // the same attribute of the draw's first vertex (base vertex / first), which is what the guest's own data looks like; floats when 32-bit float, bytes otherwise
+            const uint64_t v0 = uint64_t(s.stream[a.stream & 15].stride) * uint64_t(std::max(trace_vertex_, 0)) + a.offset;
+            if (trace_vertex_ > 0 && r.size >= v0 + 16) {
+                std::fputs(" | vertex base:", dbg_.trace);
+                if (std::strstr(format_info(a.format).name, "32F")) for (int b = 0; b < 4; b++) { float f; std::memcpy(&f, mem + r.addr + v0 + uint64_t(b) * 4, 4); std::fprintf(dbg_.trace, " %g", double(f)); }
+                else for (int b = 0; b < 16; b++) std::fprintf(dbg_.trace, " %02x", mem[r.addr + v0 + uint64_t(b)]);
+            }
             std::fputc('\n', dbg_.trace);
         }
         std::fflush(dbg_.trace);
