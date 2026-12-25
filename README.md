@@ -96,7 +96,7 @@ The game's NVN driver is replaced: `nvnBootstrapLoader` is overridden and hands 
 
 Host back ends: `HostBackend` provides controller input and audio sinks. SDL2 (found on the system, or downloaded with `-DNXRT_FETCH_SDL=ON`) reads the first game controller, falling back to the keyboard (arrows d-pad, WASD left stick, K/J/I/U = A/B/X/Y, Q/E = L/R, 1/3 = ZL/ZR, Enter/Backspace = +/-; needs the window owner to pump events); `--headless` selects the null back end.
 
-Diagnostics: `--log-services` (every IPC call; romfs reads with file name; fs paths), `--trace-svc`, `--watchdog <s>`, `--dump-threads <s>` with `--peek <addr>`, `--verify-romfs-reads <n>` (compares sampled reads with the host files).
+Diagnostics: `--log-services` (every IPC call; romfs reads with file name; fs paths), `--trace-svc`, `--watchdog <s>`, `--dump-threads <s>` with `--peek <addr>` (also prints, per interval, each thread's time inside supervisor calls — blocking waits included — and the slowest IPC commands, to tell a thread waiting from one computing), `--verify-romfs-reads <n>` (compares sampled reads with the host files).
 
 Tests (`ctest`): `ipc_test` (all descriptor kinds, hand-computed bytes), `memory_test`, `handle_test`, `sync_test` (arbiter, condition variables, WaitForAddress, events with real threads), `fs_test` (RomFS image checked by an independent reader, file services on a temp directory), `services_test` (CMIF-level calls of the services above), `fake_guest_test` (synthetic exefs, loader, SVCs, IPC bytes, domains, guest threads and guest-hosted sessions driven by C++ functions registered through the same dispatch table the generator emits). `nso-info --npdm main.npdm` prints the process parameters of a title.
 

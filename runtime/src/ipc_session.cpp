@@ -1,6 +1,7 @@
 // Kernel side of IPC: HLE session dispatch (CMIF/domain/control) and guest-served sessions.
 #include "nxrt/services.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 
 namespace nxrt {
@@ -40,7 +41,13 @@ Result Interface::dispatch(IpcCall& c) {
     if (it == table_.end())
         proc.fatal("unimplemented IPC command: service '%s' command %u (add it to the service's constructor)", name(), c.cmd_id);
     if (proc.cfg.log_services) proc.log("ipc", "%s::%s (cmd %u)", name(), it->second.name, c.cmd_id);
-    Result r = it->second.fn(this, c);
+    Result r;
+    if (proc.cfg.dump_seconds > 0) {
+        auto t0 = std::chrono::steady_clock::now();
+        r = it->second.fn(this, c);
+        proc.note_ipc(name(), it->second.name, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
+    } else
+        r = it->second.fn(this, c);
     if (proc.cfg.log_services) proc.log("ipc", "  -> 0x%x", r);
     return r;
 }
