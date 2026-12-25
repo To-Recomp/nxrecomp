@@ -11,11 +11,25 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
 
 namespace nxrt::nvn {
 using namespace gl;
 
 namespace {
+// Key of a cached texture view: the texture object and everything that makes the view different from it.
+struct ViewKey {
+    uint64_t tex; uint32_t fmt, target; int32_t lmin, lcnt, amin, acnt; uint8_t swz[4]; uint32_t ds;
+    bool operator==(const ViewKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
+};
+static_assert(sizeof(ViewKey) == 40, "ViewKey must have no padding (it is compared and hashed as bytes)");
+struct BytesHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view s) const { uint64_t h = 1469598103934665603ull; for (unsigned char c : s) h = (h ^ c) * 1099511628211ull; return size_t(h); }
+    size_t operator()(const ViewKey& k) const { return (*this)(std::string_view(reinterpret_cast<const char*>(&k), sizeof k)); }
+};
 std::mutex g_retire_m;
 std::vector<uint32_t> g_retire_tex, g_retire_prog;
 std::atomic<bool> g_retire_pending{false};
@@ -113,8 +127,16 @@ struct Gpu::State {
     uint64_t ring_cap = 0, ring_pos = 0;
     std::map<std::pair<uint64_t, uint64_t>, uint64_t> upload_cache;     // (guest addr, size) -> ring offset, valid within one submit
     std::map<std::vector<uint64_t>, uint32_t> fbos;
-    std::map<std::string, uint32_t> samplers;
-    std::map<std::string, uint32_t> views;
+    std::unordered_map<std::string, uint32_t, BytesHash, std::equal_to<>> samplers;        // key: the bytes of a SamplerDesc
+    std::unordered_map<ViewKey, uint32_t, BytesHash> views;
+    // What the GL context currently has bound (a draw only changes what differs); ~0 = unknown. Reset by reset_shadows().
+    struct { uint32_t fmt = 0, offset = 0, stream = 0; bool enabled = false, known = false; } sh_attr[16];
+    struct { uint64_t off = ~0ull; uint32_t stride = 0, divisor = 0; } sh_stream[16];
+    struct { uint64_t off = ~0ull, size = 0; } sh_ubo[64];
+    uint32_t sh_stage[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
+    uint32_t sh_tex[96], sh_samp[96];
+    std::vector<uint64_t> fb_key, fb_prev_key; uint32_t fb_prev_w = 0, fb_prev_h = 0;
+    bool fixed_valid = false; std::vector<uint8_t> fixed_snap, fixed_prev;                  // apply_fixed_state: the inputs of the last application
     uint32_t fbo_w = 0, fbo_h = 0;
     uint32_t cur_fbo = 0;
     uint32_t clip_origin = 0, clip_depth = 0;
@@ -127,21 +149,27 @@ Gpu::Gpu(Nvn& n) : mem(n.proc.mem.base()), nvn_(n), st_(std::make_unique<State>(
     auto num = [](const char* k, int d) { const char* v = std::getenv(k); return v ? std::atoi(v) : d; };
     dbg_.frame = num("NXRT_NVN_TRACE_FRAME", -1); dbg_.skip = num("NXRT_NVN_SKIP_DRAW", -1); dbg_.only = num("NXRT_NVN_ONLY_DRAW", -1);
     dbg_.stats = num("NXRT_NVN_STATS", 0) != 0; dbg_.no_cull = num("NXRT_NVN_NO_CULL", 0) != 0; dbg_.no_depth = num("NXRT_NVN_NO_DEPTH", 0) != 0; dbg_.flip_front = num("NXRT_NVN_FLIP_FRONT", 0) != 0;
+    dbg_.no_cache = num("NXRT_NVN_NO_STATE_CACHE", 0) != 0; dbg_.sync_fences = num("NXRT_NVN_SYNC_FENCES", 0) != 0;
     dbg_.no_a2c = num("NXRT_NVN_NO_A2C", 0) != 0; dbg_.after = num("NXRT_NVN_TRACE_AFTER", -1); dbg_.min_draws = num("NXRT_NVN_TRACE_MIN_DRAWS", 0);   // seconds since start: trace the first frame at or after it
     t_start_ = std::chrono::steady_clock::now();
     if (const char* f = std::getenv("NXRT_NVN_DRAW_TRACE")) dbg_.trace = std::fopen(f, "w");
     if (const char* d = std::getenv("NXRT_NVN_DUMP_RT")) dbg_.dump_rt = d;
+    if (n.cfg.profile_seconds > 0) prof_ = std::make_unique<Profiler>(n.cfg.profile_seconds);
 }
 Gpu::~Gpu() {
     { std::lock_guard<std::mutex> lk(m_); stop_ = true; }
     cv_.notify_all();
     if (th_.joinable()) th_.join();
+    { std::lock_guard<std::mutex> lk(dm_); dstop_ = true; }
+    dcv_.notify_all();
+    if (disp_th_.joinable()) disp_th_.join();
 }
 
 bool Gpu::start(std::string& err) {
     auto fut = started_.get_future();
     th_ = std::thread([this] { loop(); });
     err = fut.get();
+    if (err.empty()) disp_th_ = std::thread([this] { display_loop(); });
     return err.empty();
 }
 
@@ -155,6 +183,11 @@ void Gpu::finish() {
     auto f = p->get_future();
     post([p] { p->set_value(); });
     f.wait();
+    drain_display();
+}
+void Gpu::drain_display() {
+    std::unique_lock<std::mutex> lk(dm_);
+    dcv_idle_.wait(lk, [&] { return dq_.empty() && !d_busy_; });
 }
 void Gpu::retire_texture(uint32_t id) { std::lock_guard<std::mutex> lk(g_retire_m); g_retire_tex.push_back(id); g_retire_pending = true; retired_total_++; }
 void Gpu::retire_program(uint32_t id) { std::lock_guard<std::mutex> lk(g_retire_m); g_retire_prog.push_back(id); g_retire_pending = true; }
@@ -199,6 +232,8 @@ void Gpu::loop() {
         st_->ring_cap = 64ull << 20;
         gl_.glCreateBuffers(1, &st_->ring);
         gl_.glNamedBufferStorage(st_->ring, GLsizeiptr(st_->ring_cap), nullptr, GL_DYNAMIC_STORAGE_BIT);
+        gl_.glVertexArrayElementBuffer(st_->vao, st_->ring);     // every indexed draw reads its indices from the ring
+        reset_shadows();
         gl_.glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
         if (std::getenv("NXRT_NVN_GL_DEBUG") && gl_.glDebugMessageCallback) {      // synchronous KHR_debug messages with the current command and a host backtrace
             gl_.glEnable(0x92E0 /* GL_DEBUG_OUTPUT */); gl_.glEnable(0x8242 /* GL_DEBUG_OUTPUT_SYNCHRONOUS */);
@@ -211,13 +246,16 @@ void Gpu::loop() {
         const char* r = reinterpret_cast<const char*>(gl_.glGetString(GL_RENDERER));
         if (nvn_.cfg.log) std::fprintf(stderr, "[nvn] OpenGL %d.%d on %s\n", 4, 5, r ? r : "?");
     }
-    t0_ = std::chrono::steady_clock::now(); next_present_ = t0_;
+    t0_ = std::chrono::steady_clock::now(); { std::lock_guard<std::mutex> lk(dm_); pacer_ = PresentPacer(t0_); }
     started_.set_value(std::string());
     for (;;) {
         std::function<void()> f;
         {
             std::unique_lock<std::mutex> lk(m_);
-            cv_.wait(lk, [&] { return stop_ || !q_.empty(); });
+            while (!stop_ && q_.empty()) {
+                if (fences_.empty()) { ScopedPhase wait(prof_.get(), Phase::Wait); cv_.wait(lk); }
+                else { lk.unlock(); wait_front_fence(std::chrono::microseconds(500)); lk.lock(); }
+            }
             if (q_.empty()) break;
             f = std::move(q_.front()); q_.pop_front();
         }
@@ -229,19 +267,37 @@ void Gpu::loop() {
                 std::vector<uint32_t> dead = t;
                 for (auto& kv : st_->views) dead.push_back(kv.second);
                 gl_.glDeleteTextures(GLsizei(dead.size()), dead.data());
+                if (prof_) prof_->count(Counter::TextureDeletes, t.size());
                 for (auto& kv : st_->fbos) gl_.glDeleteFramebuffers(1, &kv.second);
                 st_->fbos.clear(); st_->views.clear();
+                std::fill(std::begin(st_->sh_tex), std::end(st_->sh_tex), ~0u);          // the units may hold deleted textures
+                st_->fb_prev_key.clear();
             }
             for (uint32_t x : p) gl_.glDeleteProgram(x);
+            if (!p.empty()) std::fill(std::begin(st_->sh_stage), std::end(st_->sh_stage), ~0u);
         }
         f();
+        if (!fences_.empty()) poll_fences();
     }
+    while (!fences_.empty()) wait_front_fence(std::chrono::milliseconds(100));
     ctx_->release();
+}
+
+void Gpu::reset_shadows() {
+    State& s = *st_;
+    std::fill(std::begin(s.sh_tex), std::end(s.sh_tex), ~0u); std::fill(std::begin(s.sh_samp), std::end(s.sh_samp), ~0u);
+    std::fill(std::begin(s.sh_stage), std::end(s.sh_stage), ~0u);
+    s.fb_prev_key.clear(); s.cur_fbo = 0; s.fixed_valid = false;
+    for (auto& a : s.sh_attr) a.known = false;
+    for (auto& v : s.sh_stream) v = {};
+    for (auto& u : s.sh_ubo) u = {};
 }
 
 // ---- streaming uploads --------------------------------------------------------------------------------------------------------------------
 uint64_t Gpu::stream_upload(const uint8_t* src, uint64_t size, uint64_t pad_to) {
     uint64_t total = std::max(size, pad_to);
+    ScopedPhase prof(prof_.get(), Phase::Upload);
+    if (prof_) prof_->count(Counter::UploadBytes, total);
     uint64_t align = std::max<uint64_t>(ubo_align_, 256);
     if (total > st_->ring_cap) die("a single buffer binding of %llu bytes exceeds the %llu byte upload ring", (unsigned long long)total, (unsigned long long)st_->ring_cap);
     uint64_t off = (st_->ring_pos + align - 1) & ~(align - 1);
@@ -409,6 +465,7 @@ void Gpu::sync_guest_texture(TextureObj& t) {
 }
 
 void Gpu::upload_guest_texture(TextureObj& t, uint64_t base) {
+    if (prof_) { prof_->count(Counter::TextureUploads); prof_->count(Counter::TextureBytes, t.layout.total); }
     t.uploaded = true;
     const FormatInfo& fi = format_info(t.d.format);
     int layers = t.d.layers();
@@ -431,6 +488,7 @@ void Gpu::upload_guest_texture(TextureObj& t, uint64_t base) {
 }
 
 uint32_t Gpu::texture_for_view(TextureObj& t, const ViewDesc& v) {
+    ScopedPhase prof(prof_.get(), Phase::Texture);
     uint32_t base = ensure_texture(t);
     sync_guest_texture(t);
     if (!(v.set_mask & 0x3F)) return base;
@@ -442,9 +500,7 @@ uint32_t Gpu::texture_for_view(TextureObj& t, const ViewDesc& v) {
     bool def_swz = !(v.set_mask & 8) || (v.swizzle[0] == 2 && v.swizzle[1] == 3 && v.swizzle[2] == 4 && v.swizzle[3] == 5);
     const FormatInfo& vf = format_info(fmt);
     if ((v.set_mask & 4) && vf.bytes != fi.bytes) die("texture view format %s is not size-compatible with %s", vf.name, fi.name);
-    char key[160];
-    std::snprintf(key, sizeof key, "%llu/%u/%u/%d/%d/%d/%d/%d%d%d%d/%u", (unsigned long long)t.id, fmt, target, lmin, lcnt, amin, acnt,
-                  v.swizzle[0], v.swizzle[1], v.swizzle[2], v.swizzle[3], (v.set_mask & 16) ? v.ds_mode : 9u);
+    ViewKey key{t.id, fmt, target, lmin, lcnt, amin, acnt, {v.swizzle[0], v.swizzle[1], v.swizzle[2], v.swizzle[3]}, (v.set_mask & 16) ? v.ds_mode : 9u};
     auto it = st_->views.find(key);
     if (it != st_->views.end()) return it->second;
     uint32_t gt = gl_target_of(target);
@@ -463,13 +519,15 @@ uint32_t Gpu::texture_for_view(TextureObj& t, const ViewDesc& v) {
     if (vf.kind == Kind::DepthStencil) gl_.glTextureParameteri(id, GL_DEPTH_STENCIL_TEXTURE_MODE, ((v.set_mask & 16) ? v.ds_mode : t.d.ds_mode) ? GL_STENCIL_INDEX : GL_DEPTH_COMPONENT);
     check_gl("texture view");
     st_->views[key] = id;
+    if (prof_) prof_->count(Counter::ViewCreates);
     return id;
 }
 
 uint32_t Gpu::sampler_for(const SamplerDesc& d) {
-    std::string key(reinterpret_cast<const char*>(&d), sizeof d);
-    auto it = st_->samplers.find(key);
+    std::string_view bytes(reinterpret_cast<const char*>(&d), sizeof d);
+    auto it = st_->samplers.find(bytes);
     if (it != st_->samplers.end()) return it->second;
+    std::string key(bytes);
     GLuint s = 0;
     gl_.glCreateSamplers(1, &s);
     { static const uint32_t mf[6] = {GL_NEAREST, GL_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_LINEAR};
@@ -490,6 +548,8 @@ uint32_t Gpu::sampler_for(const SamplerDesc& d) {
 // ---- programs -----------------------------------------------------------------------------------------------------------------------------
 uint32_t Gpu::link_program(ProgramObj& p) {
     if (p.gl_program) return p.gl_program;
+    ScopedPhase prof(prof_.get(), Phase::Link);
+    if (prof_) prof_->count(Counter::ProgramLinks);
     GLuint prog = gl_.glCreateProgram();
     gl_.glProgramParameteri(prog, GL_PROGRAM_SEPARABLE, GL_TRUE);
     std::vector<GLuint> shaders;
@@ -524,7 +584,7 @@ static VAttr vertex_attr(Gpu* g, uint32_t fmt, const char* what);
 
 void Gpu::apply_framebuffer() {
     State& s = *st_;
-    std::vector<uint64_t> key;
+    std::vector<uint64_t>& key = s.fb_key; key.clear();
     uint32_t w = 0, h = 0;
     auto add = [&](RT& rt, uint32_t attach) {
         if (!rt.tex) return;
@@ -539,7 +599,8 @@ void Gpu::apply_framebuffer() {
     for (int i = 0; i < s.n_color; i++) add(s.color_rt[i], GL_COLOR_ATTACHMENT0 + uint32_t(i));
     add(s.depth_rt, GL_DEPTH_STENCIL_ATTACHMENT);
     s.fbo_w = w; s.fbo_h = h;
-    if (key.empty()) { gl_.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0); s.cur_fbo = 0; return; }
+    if (key.empty()) { if (s.cur_fbo != 0) gl_.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0); s.cur_fbo = 0; s.fb_prev_key.clear(); return; }
+    if (key == s.fb_prev_key && s.cur_fbo) return;                    // the same attachments as the last draw: already bound
     auto it = s.fbos.find(key);
     GLuint fbo = 0;
     if (it != s.fbos.end()) fbo = it->second;
@@ -565,9 +626,10 @@ void Gpu::apply_framebuffer() {
         GLenum stt = gl_.glCheckNamedFramebufferStatus(fbo, GL_DRAW_FRAMEBUFFER);
         if (stt != GL_FRAMEBUFFER_COMPLETE) die("render target combination is not a complete OpenGL framebuffer (status 0x%x)", stt);
         s.fbos[key] = fbo;
+        if (prof_) prof_->count(Counter::FboCreates);
     }
     gl_.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
-    s.cur_fbo = fbo;
+    s.cur_fbo = fbo; s.fb_prev_key = key;
 }
 
 void Gpu::apply_fixed_state() {
@@ -576,6 +638,23 @@ void Gpu::apply_fixed_state() {
     // Window coordinates index memory rows exactly as the NVN hardware does: window y = 0 is row 0 in both origin modes.
     uint32_t origin = dev.window_origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT ? GL_LOWER_LEFT : GL_UPPER_LEFT;
     uint32_t depth = dev.depth_mode == NVN_DEPTH_MODE_NEAR_IS_ZERO ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE;
+    // Most draws repeat the state of the previous one: apply it only when one of its inputs changed (or a clear/copy left the GL state different).
+    {
+        std::vector<uint8_t>& snap = s.fixed_snap; snap.clear();
+        auto put = [&](const void* p, size_t n) { snap.insert(snap.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n); };
+        const int n_vp = s.vp_set ? std::max(s.vp_count, 1) : 1;
+        put(&origin, 4); put(&depth, 4); put(&n_vp, 4); put(&s.vp_set, 1); put(&s.sc_set, 1);
+        if (s.vp_set) put(s.vp, sizeof(float) * 4 * size_t(n_vp)); else put(&s.fbo_w, 8);        // the default viewport is the render target (fbo_w, fbo_h)
+        put(s.dr, sizeof(float) * 2 * size_t(n_vp));
+        if (s.sc_set) put(s.sc, sizeof(int) * 4 * size_t(n_vp));
+        put(s.blend, sizeof s.blend); put(&s.color, sizeof s.color); put(&s.cmask, sizeof s.cmask); put(s.blend_color, sizeof s.blend_color);
+        put(&s.ds, sizeof s.ds); put(s.stencil_ref, sizeof s.stencil_ref); put(s.stencil_mask, sizeof s.stencil_mask); put(s.stencil_vmask, sizeof s.stencil_vmask);
+        put(&s.poly, sizeof s.poly); put(s.poly_offset, sizeof s.poly_offset); put(&s.depth_clamp, 1); put(&s.raster_discard, 1);
+        put(&s.line_width, 4); put(&s.point_size, 4); put(&s.prim_restart, 1); put(&s.restart_index, 4);
+        put(&s.ms, sizeof s.ms); put(&s.sample_mask, 4);
+        if (s.fixed_valid && snap == s.fixed_prev) return;
+        s.fixed_prev = snap; s.fixed_valid = true;
+    }
     if (origin != s.clip_origin || depth != s.clip_depth) { gl_.glClipControl(origin, depth); s.clip_origin = origin; s.clip_depth = depth; }
     // viewports / scissors (NVN rectangles: origin per window origin mode)
     int nvp = s.vp_set ? std::max(s.vp_count, 1) : 1;
@@ -648,8 +727,17 @@ static uint32_t index_size(uint32_t t) { return t == NVN_INDEX_TYPE_UNSIGNED_BYT
 
 static VAttr vertex_attr(Gpu* g, uint32_t fmt, const char* what);
 
+// Binds a texture and a sampler to a texture unit unless the unit already has them.
+void Gpu::bind_unit(uint32_t unit, uint32_t tex, uint32_t sampler) {
+    State& s = *st_;
+    if (s.sh_tex[unit] != tex) { gl_.glBindTextureUnit(unit, tex); s.sh_tex[unit] = tex; }
+    if (s.sh_samp[unit] != sampler) { gl_.glBindSampler(unit, sampler); s.sh_samp[unit] = sampler; }
+}
+
 void Gpu::apply_and_prepare_draw(bool indexed) {
     (void)indexed;
+    ScopedPhase prof(prof_.get(), Phase::Prepare);
+    if (dbg_.no_cache) reset_shadows();                      // NXRT_NVN_NO_STATE_CACHE=1: every draw applies all its state, as before the caches existed
     draw_tex_.clear();
     State& s = *st_;
     apply_framebuffer();
@@ -662,30 +750,37 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
             uint32_t g = link_program(p);
             bool present = false;
             for (const StageGlsl& sg : p.glsl) present |= sg.stage == st;
-            gl_.glUseProgramStages(s.pipeline, stage_bit(st), present ? g : 0);
+            uint32_t want = present ? g : 0;
+            if (s.sh_stage[st] != want) { gl_.glUseProgramStages(s.pipeline, stage_bit(st), want); s.sh_stage[st] = want; }
             if (st == 0 && present) have_vs = true;
-        } else gl_.glUseProgramStages(s.pipeline, stage_bit(st), 0);
+        } else if (s.sh_stage[st] != 0) { gl_.glUseProgramStages(s.pipeline, stage_bit(st), 0); s.sh_stage[st] = 0; }
     }
     if (!have_vs) die("draw call without a vertex shader bound");
     // vertex input
-    std::set<int> streams;
+    uint32_t streams = 0;                                    // bit per vertex stream some enabled attribute reads
     for (int i = 0; i < 16; i++) {
-        if (!s.attr_on[i]) { gl_.glDisableVertexArrayAttrib(s.vao, GLuint(i)); continue; }
+        auto& sh = s.sh_attr[i];
+        if (!s.attr_on[i]) { if (!sh.known || sh.enabled) { gl_.glDisableVertexArrayAttrib(s.vao, GLuint(i)); sh.enabled = false; sh.known = true; } continue; }
         const VertexAttribData& a = s.attr[i];
-        VAttr va = vertex_attr(this, a.format, "vertex attribute");
-        if (!va.size) die("vertex attribute %d: format 0x%x (%s) cannot be a vertex format", i, a.format, format_info(a.format).name);
-        if (va.integer) gl_.glVertexArrayAttribIFormat(s.vao, GLuint(i), va.size, va.type, a.offset);
-        else gl_.glVertexArrayAttribFormat(s.vao, GLuint(i), va.size, va.type, va.norm, a.offset);
-        gl_.glVertexArrayAttribBinding(s.vao, GLuint(i), a.stream);
-        gl_.glEnableVertexArrayAttrib(s.vao, GLuint(i));
-        streams.insert(a.stream);
+        if (!sh.known || !sh.enabled || sh.fmt != a.format || sh.offset != a.offset || sh.stream != a.stream) {
+            VAttr va = vertex_attr(this, a.format, "vertex attribute");
+            if (!va.size) die("vertex attribute %d: format 0x%x (%s) cannot be a vertex format", i, a.format, format_info(a.format).name);
+            if (va.integer) gl_.glVertexArrayAttribIFormat(s.vao, GLuint(i), va.size, va.type, a.offset);
+            else gl_.glVertexArrayAttribFormat(s.vao, GLuint(i), va.size, va.type, va.norm, a.offset);
+            gl_.glVertexArrayAttribBinding(s.vao, GLuint(i), a.stream);
+            if (!sh.known || !sh.enabled) gl_.glEnableVertexArrayAttrib(s.vao, GLuint(i));
+            sh.known = true; sh.enabled = true; sh.fmt = a.format; sh.offset = a.offset; sh.stream = a.stream;
+        }
+        streams |= 1u << (a.stream & 31);
     }
-    for (int sidx : streams) {
+    for (int sidx = 0; sidx < 16; sidx++) {
+        if (!(streams & (1u << sidx))) continue;
         const Range& r = s.vbuf[sidx];
         if (!r.size) die("vertex stream %d is used by an attribute but no vertex buffer is bound to it", sidx);
         uint64_t off = upload_cached(r.addr, r.size);
-        gl_.glVertexArrayVertexBuffer(s.vao, GLuint(sidx), s.ring, GLintptr(off), GLsizei(s.stream[sidx].stride));
-        gl_.glVertexArrayBindingDivisor(s.vao, GLuint(sidx), s.stream[sidx].divisor);
+        auto& sh = s.sh_stream[sidx];
+        if (sh.off != off || sh.stride != s.stream[sidx].stride) { gl_.glVertexArrayVertexBuffer(s.vao, GLuint(sidx), s.ring, GLintptr(off), GLsizei(s.stream[sidx].stride)); sh.off = off; sh.stride = s.stream[sidx].stride; }
+        if (sh.divisor != s.stream[sidx].divisor) { gl_.glVertexArrayBindingDivisor(s.vao, GLuint(sidx), s.stream[sidx].divisor); sh.divisor = s.stream[sidx].divisor; }
     }
     // uniform buffers
     for (uint32_t st = 0; st < 5; st++) {
@@ -698,7 +793,8 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 const Range& r = s.ubo[st][i];
                 uint64_t n = std::min(declared, r.size);
                 uint64_t off = r.size ? upload_cached(r.addr, n, declared) : stream_upload(nullptr, 0, declared);
-                gl_.glBindBufferRange(GL_UNIFORM_BUFFER, st * 16 + i, s.ring, GLintptr(off), GLsizeiptr(declared));
+                auto& sh = s.sh_ubo[st * 16 + i];
+                if (sh.off != off || sh.size != declared) { gl_.glBindBufferRange(GL_UNIFORM_BUFFER, st * 16 + i, s.ring, GLintptr(off), GLsizeiptr(declared)); sh.off = off; sh.size = declared; }
             }
         }
     }
@@ -712,7 +808,8 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
             std::memcpy(&blk[0], &s.alpha_ref, 4);
             blk[4] = s.color.alpha_func;
             uint64_t off = stream_upload(reinterpret_cast<const uint8_t*>(blk), sizeof blk);
-            gl_.glBindBufferRange(GL_UNIFORM_BUFFER, kDriverUboBinding, s.ring, GLintptr(off), sizeof blk);
+            auto& sh = s.sh_ubo[kDriverUboBinding];
+            if (sh.off != off || sh.size != sizeof blk) { gl_.glBindBufferRange(GL_UNIFORM_BUFFER, kDriverUboBinding, s.ring, GLintptr(off), sizeof blk); sh.off = off; sh.size = sizeof blk; }
         }
     }
     // textures: the shader reads handles from the stage's c[2] table, i.e. whatever BindTexture / BindSeparateTexture / BindSeparateSampler stored
@@ -729,8 +826,8 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 std::shared_ptr<TextureObj> tex; ViewDesc view;
                 if (s.tex_pool) { std::lock_guard<std::mutex> lk(s.tex_pool->m); if (tid < s.tex_pool->tex.size()) { tex = s.tex_pool->tex[tid]; view = s.tex_pool->views[tid]; } }
                 if (nvn_.cfg.log && !s.logged_binding[st][k & 31]) { s.logged_binding[st][k & 31] = true; std::fprintf(stderr, "[nvn] stage %u sampler %zu: texture binding %u -> handle 0x%llx (texture id %u, sampler id %u): %s, pool %s\n", st, k, tb.index, (unsigned long long)h, tid, sid, tex ? "found" : "NOT FOUND", s.tex_pool ? "set" : "none"); }
-                if (!tex) { gl_.glBindTextureUnit(unit, 0); gl_.glBindSampler(unit, 0); continue; }
-                gl_.glBindTextureUnit(unit, texture_for_view(*tex, view));
+                if (!tex) { bind_unit(unit, 0, 0); continue; }
+                const uint32_t gl_tex = texture_for_view(*tex, view);
                 if (!dbg_.dump_rt.empty() && dbg_.trace && cur_draw_active_ && tex->gl && format_info(tex->d.format).is_color() && dumped_tex_.insert(draw_frame_ << 32 ^ tex->id).second) {
                     std::vector<uint8_t> px(size_t(tex->d.width) * std::max(tex->d.height, 1) * 4);
                     gl_.glGetTextureImage(tex->gl, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
@@ -746,7 +843,7 @@ void Gpu::apply_and_prepare_draw(bool indexed) {
                 if (dbg_.trace) { char b[160]; std::snprintf(b, sizeof b, "  tex stage %u unit %zu handle 0x%llx obj %llu %ux%u fmt 0x%x levels %d%s view mask 0x%x levels %d+%d layers %d+%d fmt 0x%x swz %d%d%d%d tex-swz %d%d%d%d sampler %s\n", st, k, (unsigned long long)h, (unsigned long long)tex->id, tex->d.width, tex->d.height, tex->d.format, tex->d.levels, tex->host_authoritative ? " (gpu-written)" : "", unsigned(view.set_mask), view.level_min, view.level_count, view.layer_min, view.layer_count, unsigned(view.format), view.swizzle[0], view.swizzle[1], view.swizzle[2], view.swizzle[3], tex->d.swizzle[0], tex->d.swizzle[1], tex->d.swizzle[2], tex->d.swizzle[3], (s.samp_pool && sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) ? "set" : "NONE"); draw_tex_ += b; }
                 SamplerDesc sd; bool ok = false;
                 if (s.samp_pool) { std::lock_guard<std::mutex> lk(s.samp_pool->m); if (sid < s.samp_pool->samp.size() && s.samp_pool->valid[sid]) { sd = s.samp_pool->samp[sid]; ok = true; } }
-                gl_.glBindSampler(unit, ok ? sampler_for(sd) : 0);
+                bind_unit(unit, gl_tex, ok ? sampler_for(sd) : 0);
                 if (dbg_.trace) { char b[260]; std::snprintf(b, sizeof b, "    sampler id %u: %s min 0x%x mag 0x%x wrap %x/%x/%x lod %g..%g bias %g compare %u/%u aniso %g\n", sid, ok ? "set" : "NONE", sd.min_filter, sd.mag_filter, sd.wrap[0], sd.wrap[1], sd.wrap[2], double(sd.lod_min), double(sd.lod_max), double(sd.lod_bias), sd.compare_mode, sd.compare_func, double(sd.max_aniso)); draw_tex_ += b; }
             }
         }
@@ -763,13 +860,13 @@ static VAttr vertex_attr(Gpu* g, uint32_t fmt, const char* what) {
 }
 
 void Gpu::draw_arrays(uint32_t mode, int first, int count, int instances, int base_instance) {
-    note_draw({frames_.load(), false, mode, 0, count, first, instances, base_instance, 0, st_->prog[0], st_->prog[1]});
-    State& s = *st_;
+    ScopedPhase prof(prof_.get(), Phase::Draw);
+    if (prof_) prof_->count(Counter::Draws);
+    note_draw({present_seq_, false, mode, 0, count, first, instances, base_instance, 0, st_->prog[0], st_->prog[1]});
     if (mode == NVN_DRAW_PRIMITIVE_QUADS) {
         std::vector<uint32_t> idx;
         for (int q = 0; q + 3 < count; q += 4) { uint32_t b = uint32_t(first + q); idx.insert(idx.end(), {b, b + 1, b + 2, b, b + 2, b + 3}); }
         uint64_t off = stream_upload(reinterpret_cast<const uint8_t*>(idx.data()), idx.size() * 4);
-        gl_.glVertexArrayElementBuffer(s.vao, s.ring);
         gl_.glDrawElementsInstancedBaseVertexBaseInstance(GL_TRIANGLES, GLsizei(idx.size()), GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(off)), instances, 0, GLuint(base_instance));
     } else if (mode > NVN_DRAW_PRIMITIVE_PATCHES || mode == NVN_DRAW_PRIMITIVE_QUAD_STRIP || mode == NVN_DRAW_PRIMITIVE_POLYGON) {
         die("draw primitive %u (quad strip/polygon) is not implemented", mode);
@@ -778,7 +875,41 @@ void Gpu::draw_arrays(uint32_t mode, int first, int count, int instances, int ba
 }
 // Waits for everything submitted so far; a host GL queue that does not answer within 10 s is reported with the last draws (a hung GPU or an endless shader)
 // instead of blocking the thread (and, through the fences, the guest) forever.
+void Gpu::fence(std::shared_ptr<SyncObj> s) {
+    if (dbg_.sync_fences) { finish_gl("fence"); s->signal(); return; }              // NXRT_NVN_SYNC_FENCES=1: block the worker on every fence and on every present
+    void* sy = gl_.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
+    gl_.glFlush();                                            // the fence only signals once the driver has been handed the work
+    fences_.push_back({sy, std::move(s)});
+}
+void Gpu::poll_fences() {
+    while (!fences_.empty()) {
+        PendingFence& f = fences_.front();
+        GLenum r = gl_.glClientWaitSync(f.gl_sync, 0, 0);
+        if (r == 0x911D) die("glClientWaitSync failed while polling a queue fence");
+        if (r != 0x911A && r != 0x911C) return;               // not yet
+        gl_.glDeleteSync(f.gl_sync);
+        f.obj->signal();
+        fences_.pop_front();
+    }
+}
+void Gpu::wait_front_fence(std::chrono::nanoseconds max) {
+    if (fences_.empty()) return;
+    ScopedPhase prof(prof_.get(), Phase::FenceWait);
+    GLenum r = gl_.glClientWaitSync(fences_.front().gl_sync, 1 /* GL_SYNC_FLUSH_COMMANDS_BIT */, uint64_t(max.count()));
+    if (r == 0x911D) die("glClientWaitSync failed while waiting for a queue fence");
+    poll_fences();
+}
+void Gpu::wait_sync(const std::shared_ptr<SyncObj>& sy) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    for (;;) {
+        { std::unique_lock<std::mutex> lk(sy->m); if (sy->signaled) return; if (fences_.empty()) { sy->cv.wait_for(lk, std::chrono::milliseconds(1), [&] { return sy->signaled; }); if (sy->signaled) return; } }
+        if (!fences_.empty()) wait_front_fence(std::chrono::milliseconds(1));
+        if (std::chrono::steady_clock::now() > deadline) die("queue waits for a sync that no queue signals (30 s timeout; single GPU worker)");
+    }
+}
+
 void Gpu::finish_gl(const char* why) {
+    ScopedPhase prof(prof_.get(), why[0] == 'p' ? Phase::PresentWait : Phase::FenceWait);
     void* sy = gl_.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
     for (int waited = 0;; waited++) {
         GLenum r = gl_.glClientWaitSync(sy, 1 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 1000000000ull);
@@ -812,8 +943,10 @@ void Gpu::dump_recent() {
 }
 
 void Gpu::draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, int base_vertex, int instances, int base_instance) {
+    ScopedPhase prof(prof_.get(), Phase::Draw);
+    if (prof_) prof_->count(Counter::Draws);
     State& s = *st_;
-    note_draw({frames_.load(), true, mode, type, count, base_vertex, instances, base_instance, addr, s.prog[0], s.prog[1]});
+    note_draw({present_seq_, true, mode, type, count, base_vertex, instances, base_instance, addr, s.prog[0], s.prog[1]});
     uint32_t isz = index_size(type);
     uint64_t bytes = uint64_t(count) * isz;
     if (dbg_.trace && cur_draw_active_) {
@@ -829,13 +962,11 @@ void Gpu::draw_elements(uint32_t mode, uint32_t type, int count, uint64_t addr, 
         auto rd = [&](int i) -> uint32_t { const uint8_t* p = mem + addr + uint64_t(i) * isz; return isz == 1 ? *p : isz == 2 ? uint32_t(*reinterpret_cast<const uint16_t*>(p)) : *reinterpret_cast<const uint32_t*>(p); };
         for (int q = 0; q + 3 < count; q += 4) { uint32_t a = rd(q), b = rd(q + 1), c = rd(q + 2), d = rd(q + 3); idx.insert(idx.end(), {a, b, c, a, c, d}); }
         uint64_t off = stream_upload(reinterpret_cast<const uint8_t*>(idx.data()), idx.size() * 4);
-        gl_.glVertexArrayElementBuffer(s.vao, s.ring);
         gl_.glDrawElementsInstancedBaseVertexBaseInstance(GL_TRIANGLES, GLsizei(idx.size()), GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(off)), instances, base_vertex, GLuint(base_instance));
     } else if (mode > NVN_DRAW_PRIMITIVE_PATCHES || mode == NVN_DRAW_PRIMITIVE_QUAD_STRIP || mode == NVN_DRAW_PRIMITIVE_POLYGON) {
         die("draw primitive %u (quad strip/polygon) is not implemented", mode);
     } else {
         uint64_t off = upload_cached(addr, bytes);
-        gl_.glVertexArrayElementBuffer(s.vao, s.ring);
         uint32_t gt = type == NVN_INDEX_TYPE_UNSIGNED_BYTE ? GL_UNSIGNED_BYTE : type == NVN_INDEX_TYPE_UNSIGNED_SHORT ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
         gl_.glDrawElementsInstancedBaseVertexBaseInstance(mode, count, gt, reinterpret_cast<const void*>(uintptr_t(off)), instances, base_vertex, GLuint(base_instance));
     }
@@ -882,13 +1013,20 @@ void Gpu::copy_texture_to_texture(const Cmd& c) {
 }
 
 // ---- command playback -----------------------------------------------------------------------------------------------------------------------
+void Gpu::submit(std::shared_ptr<const CmdList> l) {
+    ScopedPhase prof(prof_.get(), Phase::Exec);
+    if (prof_) prof_->count(Counter::Lists);
+    st_cache_clear();
+    run_list(std::move(l));
+}
+
 void Gpu::run_list(std::shared_ptr<const CmdList> l) {
     list_epoch_++;
     uint32_t draws = 0, clears = 0, copies = 0;
     if (dbg_.min_draws > 0 && dbg_.frame < 0 && dbg_.after >= 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) {
         int n = 0;                                      // NXRT_NVN_TRACE_MIN_DRAWS=<n>: trace the first frame, at or after TRACE_AFTER, whose list has at least n draws
         for (const Cmd& c : *l) if (c.op == Op::DrawArrays || c.op == Op::DrawElements) n++;
-        if (n >= dbg_.min_draws) dbg_.frame = int(frames_.load());
+        if (n >= dbg_.min_draws) dbg_.frame = int(present_seq_);
     }
     for (const Cmd& c : *l) {
         exec(c);
@@ -898,13 +1036,15 @@ void Gpu::run_list(std::shared_ptr<const CmdList> l) {
         case Op::CopyBufferToTexture: case Op::CopyTextureToTexture: copies++; break;
         default: break;
         }
+        // Clears and downsamples set GL masks, discard and scissor state of their own: the next draw must apply its state again.
+        if (c.op == Op::ClearColor || c.op == Op::ClearDepthStencil || c.op == Op::ClearTexture || c.op == Op::Downsample) st_->fixed_valid = false;
     }
     if (nvn_.cfg.log) std::fprintf(stderr, "[nvn] list: %zu commands, %u draws, %u clears, %u copies\n", l->size(), draws, clears, copies);
 }
 
 // --log-nvn: per draw, the number of samples that passed (a draw with 0 wrote nothing) and the render-target size.
 bool Gpu::draw_gate() {
-    uint64_t fr = frames_.load();
+    uint64_t fr = present_seq_;
     if (fr != draw_frame_) { draw_frame_ = fr; draw_idx_ = 0; }
     int idx = int(draw_idx_++);
     if (dbg_.after >= 0 && dbg_.frame < 0 && dbg_.min_draws == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start_).count() >= dbg_.after) dbg_.frame = int(fr) + 1;                 // the next frame, so that it is traced from its first draw
@@ -1101,12 +1241,8 @@ void Gpu::exec(const Cmd& c) {
         gl_.glBlitNamedFramebuffer(fb[0], fb[1], 0, 0, src.d.width, src.d.height, 0, 0, dst.d.width, dst.d.height, mask, GL_NEAREST);
         gl_.glDeleteFramebuffers(2, fb); dst.host_authoritative = true; check_gl("downsample"); break; }
     case Op::Barrier: gl_.glMemoryBarrier(GL_ALL_BARRIER_BITS); break;
-    case Op::FenceSync: { finish_gl("fence"); std::static_pointer_cast<SyncObj>(c.o0)->signal(); break; }
-    case Op::WaitSync: {
-        auto sy = std::static_pointer_cast<SyncObj>(c.o0);
-        std::unique_lock<std::mutex> lk(sy->m);
-        if (!sy->cv.wait_for(lk, std::chrono::seconds(30), [&] { return sy->signaled; })) die("queue waits for a sync that no queue signals (30 s timeout; single GPU worker)");
-        break; }
+    case Op::FenceSync: fence(std::static_pointer_cast<SyncObj>(c.o0)); break;
+    case Op::WaitSync: wait_sync(std::static_pointer_cast<SyncObj>(c.o0)); break;
     case Op::SignalEvent: {
         auto ev = std::static_pointer_cast<EventObj>(c.o0);
         uint32_t* p = reinterpret_cast<uint32_t*>(mem + ev->va());
@@ -1145,10 +1281,28 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
     uint32_t id = ensure_texture(t);
     const FormatInfo& fi = format_info(t.d.format);
     if (!(fi.kind == Kind::UNorm) || fi.compressed || fi.bytes < 4) die("presented texture has format %s; only 8-bit RGBA/BGRA window textures are supported", fi.name);
-    finish_gl("present");
+    // The GPU may run behind the worker by up to two frames; the readback below waits for this frame itself.
+    if (dbg_.sync_fences) finish_gl("present");
+    else {
+        frame_fences_.push_back(gl_.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0));
+        gl_.glFlush();
+        ScopedPhase pw(prof_.get(), Phase::PresentWait);
+        while (frame_fences_.size() > 2) {
+            void* old = frame_fences_.front(); frame_fences_.pop_front();
+            for (int waited = 0;; waited++) {
+                GLenum r = gl_.glClientWaitSync(old, 1 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 1000000000ull);
+                if (r == 0x911A || r == 0x911C) break;
+                if (r == 0x911D) die("glClientWaitSync failed while waiting for an earlier frame");
+                if (waited >= 9) { dump_recent(); die("the GL queue did not finish a frame for 10 s (GPU hang?); see the recent draws above"); }
+            }
+            gl_.glDeleteSync(old);
+        }
+    }
     // Without a presenter that wants this frame (headless, or --no-present between screenshots) the pixels are never read back.
-    const bool wanted = nvn_.cfg.presenter && nvn_.cfg.presenter->wants(frames_.load());
+    const bool wanted = nvn_.cfg.presenter && nvn_.cfg.presenter->wants(present_seq_);
     std::vector<uint8_t> px(wanted ? uint64_t(t.d.width) * uint64_t(t.d.height) * 4 : 0);
+    std::optional<ScopedPhase> readback;
+    if (wanted) readback.emplace(prof_.get(), Phase::Readback);
     if (wanted) {
         gl_.glGetTextureImage(id, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
         check_gl("present readback");
@@ -1160,29 +1314,52 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
         std::vector<uint8_t> tmp(row);
         for (size_t a = 0, b = size_t(t.d.height) - 1; a < b; a++, b--) { std::memcpy(tmp.data(), &px[a * row], row); std::memcpy(&px[a * row], &px[b * row], row); std::memcpy(&px[b * row], tmp.data(), row); }
     }
-    Frame f{uint32_t(t.d.width), uint32_t(t.d.height), px.data(), frames_.load()};
-    // pace to the present interval (60 Hz display)
-    if (interval > 0) {                                           // interval 0 presents immediately
-        auto now = std::chrono::steady_clock::now();
-        if (next_present_ > now) std::this_thread::sleep_until(next_present_);
-        next_present_ = std::max(next_present_, now) + std::chrono::nanoseconds(int64_t(16667000.0 / nvn_.cfg.time_scale)) * interval;
-    }
-    if (wanted) nvn_.cfg.presenter->present(f);
-    const uint64_t shown = frames_.fetch_add(1);
-    if (nvn_.cfg.on_frame) nvn_.cfg.on_frame(shown);
-    if (dbg_.stats) {                                                    // NXRT_NVN_STATS=1: one line every 30 s
-        auto tnow = std::chrono::steady_clock::now();
-        if (tnow - stats_t_ >= std::chrono::seconds(30)) {
-            double secs = std::chrono::duration<double>(tnow - stats_t_).count();
-            size_t nlists; { std::lock_guard<std::mutex> lk(nvn_.hm); nlists = nvn_.lists.size(); }
-            std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %llu MiB, list handles %zu, GL textures retired so far %llu, live views %zu, framebuffers %zu, samplers %zu\n", (unsigned long long)frames_.load(),
-                         double(frames_.load() - stats_frames_) / secs, secs, (unsigned long long)(host_resident_bytes() >> 20), nlists, (unsigned long long)retired_total_.load(), st_->views.size(), st_->fbos.size(), st_->samplers.size());
-            std::fprintf(stderr, "[nvn] stats: %s\n", nvn_.describe_objects().c_str());
-            stats_t_ = tnow; stats_frames_ = frames_.load();
+    readback.reset();
+    // The frame now waits for its turn on the display thread; the worker goes on with the next command list.
+    stat_views_ = st_->views.size(); stat_fbos_ = st_->fbos.size(); stat_samplers_ = st_->samplers.size();
+    ShownFrame sf; sf.w = w; sf.px = std::move(px); sf.width = uint32_t(t.d.width); sf.height = uint32_t(t.d.height); sf.seq = present_seq_++; sf.interval = interval; sf.wanted = wanted;
+    { std::lock_guard<std::mutex> lk(dm_); dq_.push_back(std::move(sf)); }
+    dcv_.notify_one();
+    if (prof_ && prof_->frame_done(present_seq_ - 1)) std::fputs(prof_->report().c_str(), stderr);
+}
+
+void Gpu::display_loop() {
+    for (;;) {
+        ShownFrame f;
+        {
+            std::unique_lock<std::mutex> lk(dm_);
+            dcv_.wait(lk, [&] { return dstop_ || !dq_.empty(); });
+            if (dq_.empty()) return;
+            f = std::move(dq_.front()); dq_.pop_front(); d_busy_ = true;
         }
+        // pace to the present interval (60 Hz display); interval 0 presents immediately
+        {
+            auto t0 = std::chrono::steady_clock::now();
+            std::chrono::steady_clock::time_point at;
+            { std::lock_guard<std::mutex> lk(dm_); at = pacer_.show_at(t0, f.interval, std::chrono::nanoseconds(int64_t(16667000.0 / nvn_.cfg.time_scale))); }
+            if (at > t0) std::this_thread::sleep_until(at);
+            if (prof_) prof_->add_pace(std::chrono::steady_clock::now() - t0);
+        }
+        if (f.wanted) { Frame fr{f.width, f.height, f.px.data(), f.seq}; nvn_.cfg.presenter->present(fr); }
+        const uint64_t shown = frames_.fetch_add(1);
+        if (prof_) prof_->shown();
+        if (nvn_.cfg.on_frame) nvn_.cfg.on_frame(shown);
+        if (dbg_.stats) {                                                    // NXRT_NVN_STATS=1: one line every 30 s
+            auto tnow = std::chrono::steady_clock::now();
+            if (tnow - stats_t_ >= std::chrono::seconds(30)) {
+                double secs = std::chrono::duration<double>(tnow - stats_t_).count();
+                size_t nlists; { std::lock_guard<std::mutex> lk(nvn_.hm); nlists = nvn_.lists.size(); }
+                std::fprintf(stderr, "[nvn] stats: frame %llu, %.1f fps over the last %.0f s, rss %llu MiB, list handles %zu, GL textures retired so far %llu, live views %zu, framebuffers %zu, samplers %zu\n", (unsigned long long)frames_.load(),
+                             double(frames_.load() - stats_frames_) / secs, secs, (unsigned long long)(host_resident_bytes() >> 20), nlists, (unsigned long long)retired_total_.load(), stat_views_.load(), stat_fbos_.load(), stat_samplers_.load());
+                std::fprintf(stderr, "[nvn] stats: %s\n", nvn_.describe_objects().c_str());
+                stats_t_ = tnow; stats_frames_ = frames_.load();
+            }
+        }
+        { std::lock_guard<std::mutex> lk(f.w->m); f.w->in_flight--; }
+        f.w->cv.notify_all();
+        { std::lock_guard<std::mutex> lk(dm_); d_busy_ = false; }
+        dcv_idle_.notify_all();
     }
-    { std::lock_guard<std::mutex> lk(w->m); w->in_flight--; }
-    w->cv.notify_all();
 }
 
 } // namespace nxrt::nvn

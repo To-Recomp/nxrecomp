@@ -99,6 +99,10 @@ Diagnostics: `--log-services` (every IPC call; romfs reads with file name; fs pa
 
 Tests (`ctest`): `ipc_test` (all descriptor kinds, hand-computed bytes), `memory_test`, `handle_test`, `sync_test` (arbiter, condition variables, WaitForAddress, events with real threads), `fs_test` (RomFS image checked by an independent reader, file services on a temp directory), `services_test` (CMIF-level calls of the services above), `fake_guest_test` (synthetic exefs, loader, SVCs, IPC bytes, domains, guest threads and guest-hosted sessions driven by C++ functions registered through the same dispatch table the generator emits). `nso-info --npdm main.npdm` prints the process parameters of a title.
 
+## Performance
+
+`docs/PERF.md`: profiling (`--profile`), what frame rate the game asks for, measured numbers.
+
 ## Windows
 
 Cross-build with Zig, deploy and run over SSH, routes, measured state: `docs/WINDOWS.md`.

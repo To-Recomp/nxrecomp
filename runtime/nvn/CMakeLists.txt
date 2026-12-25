@@ -24,6 +24,8 @@ nvn_test(nvn_gl_test)
 nvn_test(nvn_shader_test)
 nvn_test(nvn_table_test)
 nvn_test(nvn_stress_test)
+nvn_test(nvn_profile_test)
+nvn_test(nvn_cache_test)
 
 # nx-shader: runs the Maxwell translator on dumped shaders (NXRT_NVN_SHADER_DUMP), optionally through glslangValidator
 add_executable(nx-shader ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/nx_shader.cpp shader/translate.cpp)

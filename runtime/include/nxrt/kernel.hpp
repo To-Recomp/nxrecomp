@@ -262,9 +262,13 @@ struct ProcessConfig {
     // NVN (graphics) back end: see nxrt/nvn.hpp
     double screenshot_sec = 0;                  // --screenshot SEC FILE: save the first frame presented after SEC seconds
     std::string screenshot_file;
+    int screenshot_burst = 1;                   // --screenshot-burst N
     bool log_nvn = false;                       // --log-nvn
+    int present_interval = 0;                   // --present-interval N: override the interval the game presents with
+    double profile_seconds = 0;                 // --profile SEC: per-phase frame time report every SEC seconds
     // ---- test accelerators (docs: README "Test tools") ----
     double time_scale = 1.0;                    // --time-scale N: the guest clock and every wait, vsync and audio cadence run N times faster (headless only)
+    bool readback = false;                      // --readback: read every frame back as a window would, but show nothing (measures the cost of presenting)
     bool no_present = false;                    // --no-present: read frames back from the GPU only for screenshots
     bool pad_clock_frames = false;              // --pad-clock frames: --press/--stick/--screenshot times are presented-frame numbers
     struct Poke { uint64_t addr, value; uint32_t size; uint64_t at_frame; };

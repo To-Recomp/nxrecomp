@@ -1,5 +1,6 @@
 #include "nxrt/runner.hpp"
 #include "nxrt/nvn.hpp"
+#include "nxrt/hostthread.hpp"
 #include <cctype>
 #include <cinttypes>
 #include <cstdio>
@@ -18,6 +19,11 @@
 
 namespace nxrt {
 
+namespace {
+// --readback: takes every frame (so the GPU thread reads it back) and shows nothing.
+struct DiscardPresenter final : nvn::Presenter { void present(const nvn::Frame&) override {} };
+}
+
 const char* runner_usage() {
     return "usage: nx-run <exefs-dir> --romfs <dir> [--save <dir>] [--headless] [--log-services] [--trace-svc]\n"
            "              [--program <generated-library>]\n"
@@ -35,10 +41,14 @@ const char* runner_usage() {
            "  --verify-romfs-reads <n>  compare n sampled romfs reads with the host files, abort on mismatch\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
            "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
+           "  --screenshot-burst <n>  with --screenshot FILE%d: write n consecutive frames each time one is due (numbered by frame)\n"
            "  --log-nvn        trace the NVN loader and device calls\n"
+           "  --present-interval <n>  present every n display refreshes (1 = 60 Hz) instead of what the game asks for (the game asks for 2 = 30 Hz)\n"
+           "  --profile <sec>  every <sec> seconds print the frame time split by phase (guest, command translation, uploads, GPU wait, readback, pacing) and the present intervals the game asks for\n"
            "Test tools (to reach a game state quickly; results obtained with them must say so):\n"
            "  --time-scale <n> run the guest clock, every wait, vsync, audio and present cadence n times faster (headless only; the game still needs the CPU)\n"
            "  --no-present     read frames back from the GPU only for screenshots (no window)\n"
+           "  --readback       read every presented frame back from the GPU as a window does, without a window (profiling the cost of presenting headless)\n"
            "  --pad-clock frames  --press/--stick/--screenshot/--poke times are presented-frame numbers (default: seconds of guest time)\n"
            "  --poke <hexaddr>[/size] <value> <frame>  write the value (size 1, 2, 4 (default) or 8 bytes; decimal or 0x hex) into guest memory once <frame> frames have been presented\n";
 }
@@ -70,13 +80,17 @@ bool runner_parse(int argc, char** argv, RunnerArgs& o, std::string& err) {
         else if (a == "--language") { std::string v; if (!val(v)) return false; o.cfg.language = language_index(v, err); if (o.cfg.language < 0) return false; }
         else if (a == "--watchdog") { std::string v; if (!val(v)) return false; o.cfg.watchdog_seconds = std::atoi(v.c_str()); }
         else if (a == "--screenshot") { std::string sec; if (!val(sec) || !val(o.cfg.screenshot_file)) return false; o.cfg.screenshot_sec = std::atof(sec.c_str()); if (o.cfg.screenshot_sec <= 0) o.cfg.screenshot_sec = 0.001; }
+        else if (a == "--screenshot-burst") { std::string v; if (!val(v)) return false; o.cfg.screenshot_burst = std::atoi(v.c_str()); if (o.cfg.screenshot_burst < 1) { err = "--screenshot-burst needs a number >= 1"; return false; } }
         else if (a == "--log-nvn") o.cfg.log_nvn = true;
+        else if (a == "--present-interval") { std::string v; if (!val(v)) return false; o.cfg.present_interval = std::atoi(v.c_str()); if (o.cfg.present_interval < 1 || o.cfg.present_interval > 8) { err = "--present-interval needs 1..8"; return false; } }
+        else if (a == "--profile") { std::string v; if (!val(v)) return false; o.cfg.profile_seconds = std::atof(v.c_str()); if (!(o.cfg.profile_seconds > 0)) { err = "--profile needs a number of seconds > 0"; return false; } }
         else if (a == "--time-scale") {
             std::string v; if (!val(v)) return false;
             o.cfg.time_scale = std::atof(v.c_str());
             if (!(o.cfg.time_scale >= 0.1 && o.cfg.time_scale <= 100)) { err = "--time-scale needs a number between 0.1 and 100"; return false; }
         }
         else if (a == "--no-present") o.cfg.no_present = true;
+        else if (a == "--readback") o.cfg.readback = true;
         else if (a == "--pad-clock") {
             std::string v; if (!val(v)) return false;
             if (v == "frames") o.cfg.pad_clock_frames = true; else if (v == "time") o.cfg.pad_clock_frames = false;
@@ -197,7 +211,8 @@ int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
         if (has_nvn) {
             nvn::Config nc;
             if (!p.cfg.headless && !p.cfg.no_present) nc.presenter = nvn::make_window_presenter([&p] { p.request_exit(0); });
-            nc.screenshot_after = p.cfg.screenshot_sec; nc.screenshot_file = p.cfg.screenshot_file; nc.log = p.cfg.log_nvn;
+            else if (p.cfg.readback) nc.presenter = std::make_shared<DiscardPresenter>();
+            nc.screenshot_after = p.cfg.screenshot_sec; nc.screenshot_file = p.cfg.screenshot_file; nc.log = p.cfg.log_nvn; nc.profile_seconds = p.cfg.profile_seconds; nc.screenshot_burst = p.cfg.screenshot_burst; nc.present_interval = p.cfg.present_interval;
             nc.time_scale = p.cfg.time_scale; nc.screenshot_by_frame = p.cfg.pad_clock_frames;
             auto pending = std::make_shared<std::vector<ProcessConfig::Poke>>(p.cfg.pokes);
             nc.on_frame = [&p, pending](uint64_t n) {
@@ -223,6 +238,7 @@ int runner_run(const GeneratedProgram& prog, const ProcessConfig& cfg_in) {
 
 int runner_main(int argc, char** argv, const GeneratedProgram* builtin) {
     RunnerArgs a; std::string err;
+    raise_timer_resolution();
     if (!runner_parse(argc, argv, a, err)) { std::fprintf(stderr, "nx-run: %s\n%s", err.c_str(), runner_usage()); return 2; }
     if (a.help) { std::fputs(runner_usage(), stdout); return 0; }
     const GeneratedProgram* prog = builtin;
