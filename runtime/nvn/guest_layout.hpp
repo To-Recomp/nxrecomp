@@ -8,7 +8,7 @@ namespace nxrt::nvn {
 constexpr uint32_t kSizeDevice = 0x3000, kSizeDeviceBuilder = 0x40, kSizeQueue = 0x2000, kSizeQueueBuilder = 0x40, kSizeWindow = 384,
     kSizeWindowBuilder = 0x40, kSizeTexture = 0xC0, kSizeTextureView = 0x10, kSizeTextureBuilder = 0x80, kSizeCommandBuffer = 0xA0,
     kSizeSync = 0x40, kSizeProgram = 0xC0, kSizeMemoryPool = 0x100, kSizeMemoryPoolBuilder = 0x40, kSizeTexturePool = 0x20,
-    kSizeSamplerPool = 0x20, kSizeSamplerBuilder = 0x60, kSizeSampler = 0x30, kSizeBufferBuilder = 0x40, kSizeBuffer = 0x30,
+    kSizeSamplerPool = 0x20, kSizeSamplerBuilder = 0x40, kSizeSampler = 0x30, kSizeBufferBuilder = 0x40, kSizeBuffer = 0x30,
     kSizeEvent = 0x40, kSizeEventBuilder = 0x20;
 
 // Every object with host state starts with this handle.
@@ -30,9 +30,11 @@ struct TextureBuilderData {
     uint8_t swizzle[4]; uint32_t ds_mode; uint64_t pool; int64_t offset; int64_t stride; uint64_t packaged; uint32_t gl_name, pad; uint8_t packaged_layout[8];
 };
 static_assert(sizeof(TextureBuilderData) <= kSizeTextureBuilder);
+// The sampler builder of Symphonia Remastered 1.3.1 lives in a 0x40-byte local right below the saved frame pointer and return address: whatever
+// the header says, nothing beyond 0x40 bytes may be written (the enums are small numbers, one byte each).
 struct SamplerBuilderData {
-    uint64_t device; uint32_t min_filter, mag_filter, wrap[3]; float lod_min, lod_max, lod_bias; uint32_t compare_mode, compare_func; uint32_t border[4];
-    float max_aniso; uint32_t reduction; float lod_snap; uint32_t pad;
+    uint64_t device; float lod_min, lod_max, lod_bias, lod_snap, max_aniso; uint32_t border[4];
+    uint8_t min_filter, mag_filter, wrap[3], compare_mode, compare_func, reduction;
 };
 static_assert(sizeof(SamplerBuilderData) <= kSizeSamplerBuilder);
 // NVNtextureView is 16 bytes (Unity keeps it in a 16-byte stack slot next to the 24-byte copy region); the fields are packed to fit

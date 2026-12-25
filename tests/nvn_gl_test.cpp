@@ -104,6 +104,30 @@ int main() {
     uint64_t lo = g.alloc(16);
     g.call("nvnSamplerBuilderGetLodClamp", {sb, lo, lo + 4});
     CHECK(*g.P<float>(lo) == 0.5f); CHECK(*g.P<float>(lo + 4) == 7.0f);
+    {   // the title keeps a sampler builder in a 0x40-byte local with its saved frame pointer right behind it: no sampler builder function may write beyond 0x40 bytes
+        CHECK_EQ(kSizeSamplerBuilder, 0x40u);
+        uint64_t gb = g.alloc(0x100); std::memset(g.h(gb), 0xAA, 0x100);
+        g.call("nvnSamplerBuilderSetDefaults", {gb});
+        g.call("nvnSamplerBuilderSetMinMagFilter", {gb, NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR, NVN_MAG_FILTER_LINEAR});
+        g.call("nvnSamplerBuilderSetWrapMode", {gb, NVN_WRAP_MODE_CLAMP_TO_EDGE, NVN_WRAP_MODE_MIRRORED_REPEAT, NVN_WRAP_MODE_CLAMP_TO_BORDER});
+        g.call("nvnSamplerBuilderSetLodClamp", {gb}, {1.5f, 9.0f});
+        g.call("nvnSamplerBuilderSetLodBias", {gb}, {-0.25f}); g.call("nvnSamplerBuilderSetLodSnap", {gb}, {0.75f}); g.call("nvnSamplerBuilderSetMaxAnisotropy", {gb}, {8.0f});
+        g.call("nvnSamplerBuilderSetCompare", {gb, NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE, NVN_COMPARE_FUNC_GEQUAL});
+        g.call("nvnSamplerBuilderSetReductionFilter", {gb, NVN_SAMPLER_REDUCTION_MAX});
+        uint64_t bc = g.alloc(16); float col[4] = {0.1f, 0.2f, 0.3f, 0.4f}; std::memcpy(g.h(bc), col, 16);
+        g.call("nvnSamplerBuilderSetBorderColor", {gb, bc});
+        for (int i = 0x40; i < 0x100; i++) CHECK_EQ(g.h(gb)[i], 0xAAu);
+        uint64_t o = g.alloc(32);
+        g.call("nvnSamplerBuilderGetMinMagFilter", {gb, o, o + 4});
+        CHECK_EQ(g.P<uint32_t>(o)[0], NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR); CHECK_EQ(g.P<uint32_t>(o)[1], NVN_MAG_FILTER_LINEAR);
+        g.call("nvnSamplerBuilderGetWrapMode", {gb, o + 8, o + 12, o + 16});
+        CHECK_EQ(g.P<uint32_t>(o)[2], NVN_WRAP_MODE_CLAMP_TO_EDGE); CHECK_EQ(g.P<uint32_t>(o)[3], NVN_WRAP_MODE_MIRRORED_REPEAT); CHECK_EQ(g.P<uint32_t>(o)[4], NVN_WRAP_MODE_CLAMP_TO_BORDER);
+        g.call("nvnSamplerBuilderGetCompare", {gb, o + 20, o + 24});
+        CHECK_EQ(g.P<uint32_t>(o)[5], NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE); CHECK_EQ(g.P<uint32_t>(o)[6], NVN_COMPARE_FUNC_GEQUAL);
+        uint64_t rb = g.alloc(16); g.call("nvnSamplerBuilderGetBorderColor", {gb, rb});
+        CHECK(std::memcmp(g.h(rb), col, 16) == 0);
+        CHECK_EQ(g.call("nvnSamplerBuilderGetReductionFilter", {gb}), uint64_t(NVN_SAMPLER_REDUCTION_MAX));
+    }
     uint64_t bs = g.alloc(8);
     g.call("nvnBlendStateSetDefaults", {bs}); g.call("nvnBlendStateSetBlendTarget", {bs, 2});
     g.call("nvnBlendStateSetBlendFunc", {bs, NVN_BLEND_FUNC_SRC_ALPHA, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO});
