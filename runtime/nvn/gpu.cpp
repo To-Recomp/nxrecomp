@@ -1152,6 +1152,9 @@ void Gpu::present(std::shared_ptr<WindowObj> w, int index, int interval) {
     if (wanted) {
         gl_.glGetTextureImage(id, 0, GL_RGBA, GL_UNSIGNED_BYTE, GLsizei(px.size()), px.data());
         check_gl("present readback");
+        // The display ignores alpha (a Switch window texture is effectively RGBX), but the game leaves whatever its last blend wrote there;
+        // a presenter or PNG viewer that honours it shows those pixels as transparent. Present every frame opaque.
+        for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
     }
     // Window y = 0 is memory row 0. With an upper-left origin that is the top of the picture; with the (default) lower-left origin
     // row 0 is the bottom, so the rows are reversed for display (see docs/NVN.md).
