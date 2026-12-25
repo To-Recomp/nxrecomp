@@ -4,6 +4,7 @@
 // layer (runtime/nvn) consumes this state. Ioctls that are not implemented abort naming device and code.
 #include "nxrt/nvdrv.hpp"
 #include "nxrt/service_list.hpp"
+#include "nxrt/video.hpp"
 #include <algorithm>
 #include <map>
 #include <string_view>
@@ -239,6 +240,9 @@ public:
         syncpoint_ = st.next_syncpoint++;
         video_ = path != std::string_view("/dev/nvhost-gpu");
         err_ = p.new_event();
+        if (path == std::string_view("/dev/nvhost-nvdec")) engine_ = make_nvdec_engine(p);
+        else if (path == std::string_view("/dev/nvhost-vic")) engine_ = make_vic_engine(p);
+        stream_ = Host1xStream(engine_.get());
     }
     uint32_t ioctl(const NvIoctl& io, uint8_t* d, size_t n, uint8_t*, size_t) override {
         if (io.type == 'H') {
@@ -265,17 +269,55 @@ public:
             case 0x02: wr<uint32_t>(d, 4, syncpoint_); return nv::Success;                        // GET_SYNCPOINT {u32 param; u32 value}
             case 0x03: wr<uint32_t>(d, 4, 0xFFFFFFFF); return nv::Success;                        // GET_WAITBASE
             case 0x07: return nv::Success;                                                        // SET_SUBMIT_TIMEOUT
-            case 0x01: {                                                                          // SUBMIT {u32 cmdbufs, relocs, syncpt_incrs, fences; cmdbuf[12]; reloc[16]; shift[4]; incr[8]; fence[4]}
+            case 0x01: {                                                                          // SUBMIT {u32 cmdbufs, relocs, syncpt_incrs, fences; cmdbuf[12]; reloc[16]; shift[4]; incr[20]; fence[4]}
                 if (!video_ || n < 16) return unsupported(io);
                 uint32_t cb = rd<uint32_t>(d, 0), rl = rd<uint32_t>(d, 4), si = rd<uint32_t>(d, 8), fc = rd<uint32_t>(d, 12);
-                size_t fences = 16 + size_t(cb) * 12 + size_t(rl) * 16 + size_t(rl) * 4 + size_t(si) * 8;
+                const size_t cbs = 16, rels = cbs + size_t(cb) * 12, shifts = rels + size_t(rl) * 16, incrs = shifts + size_t(rl) * 4, fences = incrs + size_t(si) * 20;
                 if (fences + size_t(fc) * 4 > n) return nv::BadParameter;
-                for (uint32_t i = 0; i < fc; i++) wr<uint32_t>(d, fences + i * 4, 1);            // a video engine has no work to do: every submission is complete
+                {
+                    NvState& st = nv_state(proc);
+                    std::lock_guard<std::mutex> lk(st.mtx);
+                    auto buf = [&](int32_t handle, uint64_t off, size_t bytes) -> uint8_t* {
+                        auto it = st.maps.find(handle);
+                        if (it == st.maps.end() || !it->second.allocated || off + bytes > it->second.size) return nullptr;
+                        return proc.mem.host(it->second.address + off);
+                    };
+                    std::vector<int32_t> pinned_here;                                                // targets the submission pins itself (the kernel does, besides MAP_CMD_BUFFER)
+                    for (uint32_t i = 0; i < rl; i++) {                                              // patch the device addresses of the targets into the command buffers
+                        int32_t cbh = rd<int32_t>(d, rels + i * 16), tgt = rd<int32_t>(d, rels + i * 16 + 8); uint32_t coff = rd<uint32_t>(d, rels + i * 16 + 4), toff = rd<uint32_t>(d, rels + i * 16 + 12), sh = rd<uint32_t>(d, shifts + i * 4);
+                        auto t = st.maps.find(tgt); uint8_t* at = buf(cbh, coff, 4);
+                        if (t == st.maps.end() || !at) continue;
+                        NvMapHandle& th = t->second;
+                        if (!th.dev_addr) { th.dev_addr = st.next_dev; st.next_dev += (th.size + 0xFFFF) & ~0xFFFFu; pinned_here.push_back(tgt); }
+                        uint32_t v = uint32_t((uint64_t(th.dev_addr) + toff) >> sh); std::memcpy(at, &v, 4);
+                    }
+                    for (uint32_t i = 0; i < cb; i++) {
+                        int32_t h = rd<int32_t>(d, cbs + i * 12); uint32_t off = rd<uint32_t>(d, cbs + i * 12 + 4), words = rd<uint32_t>(d, cbs + i * 12 + 8);
+                        uint8_t* p = buf(h, off, size_t(words) * 4);
+                        if (!p) return nv::BadParameter;
+                        std::vector<uint32_t> w(words); std::memcpy(w.data(), p, size_t(words) * 4);
+                        st.mtx.unlock();                                                              // engines map device addresses through nvdrv state themselves
+                        stream_.push(w.data(), w.size());
+                        st.mtx.lock();
+                    }
+                    for (int32_t h : pinned_here) { auto t = st.maps.find(h); if (t != st.maps.end() && !t->second.pins) t->second.dev_addr = 0; }
+                }
+                for (uint32_t i = 0; i < fc; i++) wr<uint32_t>(d, fences + i * 4, 1);            // every submission is complete when it returns
                 return nv::Success; }
-            case 0x09: case 0x0A:                                                                 // MAP / UNMAP_CMD_BUFFER {u32 handles, reserved, flag; entries {handle, map address, size}}
+            case 0x09: case 0x0A: {                                                               // MAP / UNMAP_CMD_BUFFER {u32 entries, data address, reserved; entries {u32 handle, device address}}
                 if (!video_ || n < 12) return unsupported(io);
-                if (io.nr == 0x09) for (uint32_t i = 0, k = rd<uint32_t>(d, 0); i < k && 12 + size_t(i) * 12 + 12 <= n; i++) wr<uint32_t>(d, 12 + i * 12 + 4, 0x10000000u + i * 0x10000u);
-                return nv::Success;
+                NvState& st = nv_state(proc);
+                std::lock_guard<std::mutex> lk(st.mtx);
+                for (uint32_t i = 0, k = rd<uint32_t>(d, 0); i < k && 12 + size_t(i) * 8 + 8 <= n; i++) {
+                    auto it = st.maps.find(rd<int32_t>(d, 12 + i * 8));
+                    if (it == st.maps.end()) { wr<uint32_t>(d, 12 + i * 8 + 4, 0); continue; }
+                    NvMapHandle& h = it->second;
+                    if (io.nr == 0x09) {
+                        if (!h.pins++) { h.dev_addr = st.next_dev; st.next_dev += (h.size + 0xFFFF) & ~0xFFFFu; }
+                        wr<uint32_t>(d, 12 + i * 8 + 4, h.dev_addr);
+                    } else if (h.pins > 0 && !--h.pins) { h.dev_addr = 0; }                         // device addresses are not reused
+                }
+                return nv::Success; }
             default: return unsupported(io);
             }
         }
@@ -284,6 +326,8 @@ public:
     std::shared_ptr<KReadableEvent> query_event(uint32_t) override { return err_; }
 private:
     uint32_t syncpoint_ = 0, gpfifo_entries_ = 0; int32_t nvmap_fd_ = -1; bool video_ = false;
+    std::unique_ptr<VideoEngine> engine_;
+    Host1xStream stream_{nullptr};
     std::shared_ptr<KReadableEvent> err_;
 };
 
@@ -292,6 +336,22 @@ private:
 uint32_t NvDevice::unsupported(const NvIoctl& io) {
     proc.fatal("nvdrv ioctl 0x%08x (type '%c' nr 0x%02x dir %u size 0x%x) on '%s' is not implemented", io.code,
                io.type >= 32 && io.type < 127 ? io.type : '?', io.nr, io.dir, io.size, path.c_str());
+}
+
+uint8_t* nv_device_ptr(Process& p, uint64_t dev, size_t n) {
+    NvState& st = nv_state(p);
+    std::lock_guard<std::mutex> lk(st.mtx);
+    for (auto& [id, h] : st.maps)
+        if (h.dev_addr && dev >= h.dev_addr && dev + n <= uint64_t(h.dev_addr) + h.size) return p.mem.host(h.address + (dev - h.dev_addr));
+    return nullptr;
+}
+
+uint64_t nv_surface_key(Process& p, uint64_t dev) {
+    NvState& st = nv_state(p);
+    std::lock_guard<std::mutex> lk(st.mtx);
+    for (auto& [id, h] : st.maps)
+        if (h.dev_addr && dev >= h.dev_addr && dev < uint64_t(h.dev_addr) + h.size) return (uint64_t(uint32_t(id)) << 32) | (dev - h.dev_addr);
+    return 0;
 }
 
 std::shared_ptr<NvDevice> nv_open(Process& p, const std::string& path) {

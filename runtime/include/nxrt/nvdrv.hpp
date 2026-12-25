@@ -20,6 +20,7 @@ struct NvIoctl { uint32_t code; uint8_t nr; uint8_t type; uint32_t size; uint32_
 struct NvMapHandle {
     uint32_t size = 0, align = 0, flags = 0; uint8_t kind = 0; bool allocated = false; int refs = 1;
     uint64_t address = 0;           // guest address of the backing memory
+    uint32_t dev_addr = 0; int pins = 0;   // device address a video engine uses (nvhost MAP_CMD_BUFFER), reference count
 };
 
 class NvDevice {
@@ -43,6 +44,7 @@ struct NvState {
     int32_t next_fd = 1;
     std::map<int32_t, NvMapHandle> maps;
     int32_t next_map = 0x100;
+    uint32_t next_dev = 0x10000000;                     // next device address handed out to a pinned handle
     uint32_t next_syncpoint = 1;
     // GPU virtual address space (single, first fit over [0x20000000, 2^37)).
     std::map<uint64_t, uint64_t> va_used;               // start -> size of allocated ranges

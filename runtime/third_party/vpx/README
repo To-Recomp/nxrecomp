@@ -1,0 +1,1 @@
+libvpx public API headers (v1.14.1), BSD 3-clause, see LICENSE. Only declarations; the library itself is loaded at run time (runtime/src/video/vpx.cpp).
