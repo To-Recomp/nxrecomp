@@ -1,0 +1,48 @@
+{
+ "include": "symphonia.load.json",
+ "game_args": [],
+ "poll_frames": 15,
+ "margin": 45,
+ "signatures": {
+  "title": {
+   "box": [
+    0.02,
+    0.05,
+    0.56,
+    0.5
+   ],
+   "hash": "8979d949c99538a9",
+   "max_distance": 6
+  },
+  "agreement": {
+   "box": [
+    0.78,
+    0.07,
+    0.84,
+    0.2
+   ],
+   "hash": "0c86939347121b6f",
+   "max_distance": 6
+  },
+  "settings_prompt": {
+   "box": [
+    0.3,
+    0.1,
+    0.7,
+    0.24
+   ],
+   "hash": "c6f0f0ccd4cacace",
+   "max_distance": 6
+  },
+  "classroom_free": {
+   "box": [
+    0.3,
+    0.1,
+    0.8,
+    0.8
+   ],
+   "hash": "72fa7a4c6969cc5a",
+   "max_distance": 6
+  }
+ }
+}

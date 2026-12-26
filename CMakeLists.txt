@@ -32,6 +32,10 @@ target_include_directories(a64_test PRIVATE src)
 target_link_libraries(a64_test nxfront)
 nx_strict_fp(a64_test)
 add_test(NAME a64_test COMMAND a64_test)
+add_executable(analysis_test tests/analysis_test.cpp)
+target_include_directories(analysis_test PRIVATE src)
+target_link_libraries(analysis_test nxfront)
+add_test(NAME analysis_test COMMAND analysis_test)
 
 # C++ landing pads: eh_gen writes the generated C++ of a hand-built module with the real code generator, eh_test runs it.
 add_executable(eh_gen tests/eh_gen.cpp)
@@ -50,6 +54,10 @@ if(Python3_FOUND)
   add_test(NAME difftest_quick COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/difftest.py
            --nxgen $<TARGET_FILE:nx-gen> --root ${CMAKE_SOURCE_DIR} --work ${CMAKE_BINARY_DIR}/difftest --words 4 --states 3)
   set_tests_properties(difftest_quick PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
+  # The route driver against a fake game (skipped without Pillow/numpy, and on Windows where the fake game is a shell script).
+  add_test(NAME route_driver_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/route_driver_test.py ${CMAKE_SOURCE_DIR}/tools/routes/nx_route.py)
+  set_tests_properties(route_driver_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_test(NAME nvn_audit_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/nvn_audit_test.py ${CMAKE_SOURCE_DIR}/tools/nvn_audit.py)
 endif()
 
 # Differential test runner (tools/difftest.py): -DNXRT_DIFFTEST_GEN_DIR=<dir with t_*.cpp from nx-gen --test-words>

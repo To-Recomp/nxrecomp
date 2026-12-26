@@ -4,8 +4,13 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
+#include <set>
+#include <string>
+#include <tuple>
 
 namespace nxrt {
 
@@ -193,6 +198,35 @@ bool Process::load(const GeneratedProgram& prog, std::string& err) {
 
 void Process::register_program(const GeneratedProgram& prog) { prog_ = &prog; entry_pc = prog.entry; }
 
+void Process::watch_check(const char* what, const char* detail) {
+    static const uint64_t addr = [] { const char* e = std::getenv("NXRT_WATCH"); return e ? std::strtoull(e, nullptr, 16) : 0ull; }();
+    if (!addr || !mem.is_mapped(addr, 8)) return;
+    uint64_t v; std::memcpy(&v, mem.host(addr), 8);
+    static std::atomic<uint64_t> last{0};
+    if (v == last.load() || v <= (1ull << 48)) { if (v <= (1ull << 48)) last = v; return; }
+    last = v;
+    log("watch", "0x%" PRIx64 " became 0x%" PRIx64 " during/after %s %s (thread %s, lr=0x%" PRIx64 ", frame %" PRIu64 ")", addr, v, what, detail,
+        current_thread() ? current_thread()->name.c_str() : "?", current_thread() ? current_thread()->ctx.x[30] : 0, frames.load());
+}
+
+// Debug aid NXRT_OBJ_AUDIT=<file>: one line "<function> x0=<object> x29=<frame> ret=<return address of the frame's function>" per distinct tuple, for the host functions
+// that create or configure a guest-resident NVN object living in the caller's stack frame (SetDefaults, Initialize, Builder setters). Two locals of one frame at
+// different offsets are different variables, so the distance from an object to the next one of its frame bounds the size the guest reserved for it
+// (tools/nvn_audit.py). A host layout larger than that bound overruns the neighbouring local (the sampler builder did).
+void Process::audit_object(Ctx& c, const char* name) {
+    static FILE* out = [] { const char* f = std::getenv("NXRT_OBJ_AUDIT"); return f ? std::fopen(f, "w") : nullptr; }();
+    if (!out || !(std::strstr(name, "Builder") || std::strstr(name, "SetDefaults") || std::strstr(name, "Initialize"))) return;
+    const uint64_t a = c.x[0], fp = c.x[29];
+    if (!(c.sp <= a && a < c.sp + 0x10000) && !(a <= fp && fp - a < 0x10000)) return;
+    uint64_t ret = 0;
+    if (fp >= 0x1000 && mem.is_mapped(fp + 8, 8)) std::memcpy(&ret, mem.host(fp + 8), 8);
+    static std::mutex m; static std::set<std::tuple<std::string, uint64_t, uint64_t, uint64_t>> seen;
+    std::lock_guard<std::mutex> lk(m);
+    if (!seen.emplace(name, a, fp, ret).second) return;
+    std::fprintf(out, "%s x0=%" PRIx64 " x29=%" PRIx64 " ret=%" PRIx64 "\n", name, a, fp, ret);
+    std::fflush(out);
+}
+
 uint64_t Process::register_host_function(GuestFn fn, const char* name) {
     uint32_t i = n_host_fns_.fetch_add(1);
     if (i >= layout::kHostFnMax) fatal("host function registry full while registering %s", name);
@@ -217,7 +251,24 @@ void Process::call(Ctx& c, uint64_t target) {
     if (target >= layout::kHostFnBase && target < layout::kHostFnBase + uint64_t(layout::kHostFnMax) * layout::kHostFnStride) {
         uint64_t idx = (target - layout::kHostFnBase) / layout::kHostFnStride;
         GuestFn fn = host_fns_[idx].load();
-        if (fn && (target - layout::kHostFnBase) % layout::kHostFnStride == 0) { ThreadPark::Scope in_runtime(thread_of(c)->park); fn(c); return; }
+        if (fn && (target - layout::kHostFnBase) % layout::kHostFnStride == 0) {
+            ThreadPark::Scope in_runtime(thread_of(c)->park);
+            audit_object(c, host_fn_names_[idx].c_str());
+            static const bool guard = std::getenv("NXRT_GUARD_FRAME") != nullptr;
+            if (!guard) { fn(c); watch_check("host function", host_fn_names_[idx].c_str()); return; }
+            // Debug aid: a host function must never write into the frame record (saved x29/x30) of its caller: the callee-saved
+            // frame record sits right behind the guest local a too large struct overruns (the sampler builder did). Names the function that did.
+            uint64_t fp = c.x[29]; uint8_t before[0x10], after[0x10];
+            bool ok = fp >= 0x1000 && mem.is_mapped(fp, sizeof before);
+            if (ok) std::memcpy(before, mem.host(fp), sizeof before);
+            fn(c);
+            if (ok && std::memcmp(before, mem.host(fp), sizeof before) != 0) {
+                std::memcpy(after, mem.host(fp), sizeof after);
+                std::string d; for (size_t i = 0; i < sizeof before; i += 8) if (std::memcmp(before + i, after + i, 8)) { char b[80]; uint64_t o, n; std::memcpy(&o, before + i, 8); std::memcpy(&n, after + i, 8); std::snprintf(b, sizeof b, " [x29+0x%zx] 0x%" PRIx64 " -> 0x%" PRIx64, i, o, n); d += b; }
+                fatal("host function %s overwrote the frame record of its caller (x29=0x%" PRIx64 ", x0=0x%" PRIx64 "):%s", host_fn_names_[idx].c_str(), fp, c.x[0], d.c_str());
+            }
+            return;
+        }
     }
     fatal("indirect branch/call to unknown address 0x%" PRIx64 " (lr=0x%" PRIx64 "): outside translated code and host functions", target, c.x[30]);
 }

@@ -120,6 +120,7 @@ void Process::svc(KThread& t, uint32_t imm) {
         } else
             do_svc_(t, imm);
     }
+    watch_check("svc", svc_name(imm));
     if (cfg.trace_svc)
         log("svc", "[%s] < %s = 0x%" PRIx64 " x1=0x%" PRIx64 " x2=0x%" PRIx64, t.name.c_str(), svc_name(imm), t.ctx.x[0], t.ctx.x[1], t.ctx.x[2]);
 }

@@ -31,7 +31,7 @@ public:
         if (len > o.size) len = o.size;
         if (off + len > img_->size()) return kOutOfRange;
         size_t got = img_->read(off, o.p, size_t(len));
-        if (proc.cfg.log_services) proc.log("fs", "storage read off=0x%llx len=0x%llx -> %zu (%s)", (unsigned long long)off, (unsigned long long)len, got, img_->describe(off).c_str());
+        if (proc.cfg.log_services) proc.log("fs", "storage read off=0x%llx len=0x%llx -> %zu into guest 0x%llx (%s)", (unsigned long long)off, (unsigned long long)len, got, (unsigned long long)(o.p - proc.mem.base()), img_->describe(off).c_str());
         if (got < len) std::memset(o.p + got, 0, size_t(len) - got);
         if (proc.cfg.verify_romfs_reads > 0) {
             // check a deterministic pseudo-random subset of reads (every 7th..13th) until the budget is used up

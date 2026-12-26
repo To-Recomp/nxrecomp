@@ -48,6 +48,7 @@ Result Interface::dispatch(IpcCall& c) {
         proc.note_ipc(name(), it->second.name, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
     } else
         r = it->second.fn(this, c);
+    proc.watch_check(name(), it->second.name);
     if (proc.cfg.log_services) proc.log("ipc", "  -> 0x%x", r);
     return r;
 }

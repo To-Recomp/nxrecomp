@@ -38,7 +38,7 @@ const char* runner_usage() {
            "  --dump-threads <s> print every thread's wait state every <s> seconds\n"
            "  --press <BTN> <sec> <hold>   hold a pad button from <sec> seconds for <hold> seconds (repeatable; A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK)\n"
            "  --stick <lx> <ly> <sec> <hold> push the left stick (-1..1) in the same way (repeatable)\n"
-           "  --control <file>  read pad commands appended to <file> while the game runs, one per line, starting now: `press BTN HOLD`, `stick LX LY HOLD`\n"
+           "  --control <file>  read pad commands appended to <file> while the game runs, one per line, starting now (or at the optional absolute time AT): `press BTN HOLD [AT]`, `stick LX LY HOLD [AT]`\n"
            "  --verify-romfs-reads <n>  compare n sampled romfs reads with the host files, abort on mismatch\n"
            "  --program <lib>  generated program library exporting nxrt_program_entry()\n"
            "  --screenshot <sec> <file.png>  save the first frame presented after <sec> seconds (graphics back end)\n"
@@ -169,6 +169,12 @@ static void report_fault(uint64_t host_addr) {
     std::fprintf(stderr, "\n");
     if (t) std::fprintf(stderr, "        thread '%s' tid=%" PRIu64 " last svc 0x%02X lr=0x%" PRIx64 " sp=0x%" PRIx64 "\n",
                         t->name.c_str(), t->tid, t->last_svc, t->ctx.x[30], t->ctx.sp);
+    if (t) {
+        std::fprintf(stderr, "        registers:");
+        for (int i = 0; i < 30; i++) std::fprintf(stderr, "%sx%d=0x%" PRIx64, i % 4 ? " " : "\n          ", i, t->ctx.x[i]);
+        std::fprintf(stderr, "\n");
+    }
+    if (p) std::fprintf(stderr, "%s", p->dump_threads().c_str());
     std::fflush(stderr);
 }
 

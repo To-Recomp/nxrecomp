@@ -146,6 +146,7 @@ struct Analyzer {
     }
     // sim_from != 0: simulate registers linearly from that address (the table base may be set up in an earlier block)
     uint64_t fn_entry_hint = 0;
+    bool table_bounded = false;     // the last resolved table had a bound check; an unbounded one is a read of a pointer table that may hold more entries than were recognised
     bool resolve_jt(uint64_t br_pc, unsigned rn, std::vector<uint64_t>& out, uint64_t sim_from) {
         // find block start: walk back until a control-flow instruction
         uint64_t start = br_pc;
@@ -265,6 +266,7 @@ struct Analyzer {
                 } else if (a64::ends_block(i) && i.op != Op::B) break;
             }
         }
+        table_bounded = count >= 0;
         const unsigned tesz_ = t.k == AV::Load ? t.esz : t.tesz;
         const uint64_t cap = count >= 0 ? uint64_t(count) : (tesz_ == 1 ? 256 : 4096);
         if (count == 0) return false;
@@ -342,7 +344,12 @@ struct Analyzer {
                     std::vector<uint64_t> tg;
                     if (i.rn != 30 && resolve_jump_table(pc, i.rn, tg, entry)) {
                         r.tables[pc] = tg;
-                        for (uint64_t t : tg) { if (t != entry && entries.count(t)) r.tails.push_back(t); else stack.push_back(t); }
+                        // control also leaves the function when the table is not bounded (any other index is dispatched dynamically) or when a target is another function
+                        if (!table_bounded) r.exits = true;
+                        for (uint64_t t : tg) {
+                            if (t != entry && entries.count(t)) { r.tails.push_back(t); if (!noreturn.count(t)) r.exits = true; }
+                            else stack.push_back(t);
+                        }
                     } else if (i.rn == 30) r.exits = true;
                     else { r.itail.insert(pc); r.exits = true; }
                     goto next_path;

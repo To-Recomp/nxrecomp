@@ -1,0 +1,60 @@
+{
+ "steps": [
+  {
+   "do": "until",
+   "name": "main menu (a save exists: no title screen)",
+   "signature": "main_menu",
+   "timeout": 20000,
+   "shot": "main-menu"
+  },
+  {
+   "do": "wait",
+   "frames": 120
+  },
+  {
+   "do": "press",
+   "name": "Load Game",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "frames": 300,
+   "shot": "load-list"
+  },
+  {
+   "do": "press",
+   "name": "the slot",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "frames": 300
+  },
+  {
+   "do": "press",
+   "name": "confirm",
+   "button": "A",
+   "hold": 8
+  },
+  {
+   "do": "wait",
+   "name": "the field resumes",
+   "frames": 900,
+   "shot": "loaded"
+  }
+ ],
+ "signatures": {
+  "main_menu": {
+   "box": [
+    0.2,
+    0.1,
+    0.55,
+    0.38
+   ],
+   "hash": "de1ba9255b716274",
+   "max_distance": 10
+  }
+ }
+}
