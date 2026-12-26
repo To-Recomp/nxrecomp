@@ -80,6 +80,27 @@ void test_time() {
     auto uc = mgr.call(0); Rpc clock(s, uc.moved[0]);
     auto now = clock.call(0);
     CHECK(Rpc::get<int64_t>(now) > 1700000000);
+    // The SDK does not call GetCurrentTime: it computes "now" from the time shared memory, as below. A record with the
+    // wrong size or clock source id makes it fail and the game shows 1970/01/01.
+    auto sh = mgr.call(20);
+    CHECK_EQ(sh.copied.size(), 1u);
+    auto shm = s.p->handles.get_as<KSharedMemory>(sh.copied[0]);
+    auto slot = [&](uint64_t at, size_t size, void* out) {      // {u32 counter, pad, 2 x record}
+        uint32_t counter = 0; shm->read(at, &counter, 4);
+        shm->read(at + 8 + (counter & 1) * size, out, size);
+    };
+    struct Adjust { int64_t base_ns, multiplier, shift, from, to; uint8_t source[16]; } adj{};
+    struct Context { int64_t offset, updated; uint8_t source[16]; } user{};
+    static_assert(sizeof(Adjust) == 0x38 && sizeof(Context) == 0x20);
+    slot(0x38, sizeof user, &user);
+    slot(0xD0, sizeof adj, &adj);
+    CHECK(std::memcmp(user.source, adj.source, 16) == 0);
+    CHECK(user.source[0] != 0);
+    int64_t tick_ns = int64_t(double(s.p->tick()) * 1e9 / 19200000.0);
+    int64_t step = ((tick_ns - adj.base_ns) * adj.multiplier >> adj.shift) + adj.from;
+    step = adj.multiplier < 0 ? std::max(step, adj.to) : std::min(step, adj.to);
+    int64_t computed = (tick_ns + step) / 1000000000 + user.offset;
+    CHECK(std::llabs(computed - Rpc::get<int64_t>(now)) <= 2);
 }
 
 void test_set_and_apm() {
