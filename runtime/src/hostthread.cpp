@@ -1,4 +1,5 @@
 #include "nxrt/hostthread.hpp"
+#include <cstdlib>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -81,6 +82,21 @@ void HostThread::resume() {
 void HostThread::interrupt() {
 #if !defined(_WIN32)
     if (impl_) pthread_kill(impl_->t, SIGUSR2);
+#endif
+}
+
+void raise_timer_resolution() {
+#if defined(_WIN32)
+    if (const char* d = std::getenv("NXRT_DEFAULT_TIMER")) if (d[0] == '1') return;
+    // winmm and the newer kernel32 entry are looked up at run time: nothing to link, and older systems simply lack the second one.
+    if (HMODULE mm = LoadLibraryA("winmm.dll")) {
+        using TimeBeginPeriod = UINT(WINAPI*)(UINT);
+        if (auto f = reinterpret_cast<TimeBeginPeriod>(reinterpret_cast<void*>(GetProcAddress(mm, "timeBeginPeriod")))) f(1);
+    }
+    struct PowerThrottling { ULONG Version, ControlMask, StateMask; } st{1, 0x4 /* PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION */, 0};
+    using SetProcInfo = BOOL(WINAPI*)(HANDLE, int, void*, DWORD);
+    if (auto f = reinterpret_cast<SetProcInfo>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation"))))
+        f(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &st, sizeof st);
 #endif
 }
 

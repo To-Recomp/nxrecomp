@@ -30,6 +30,12 @@ Gpu& gpu_of(Ctx& c) {
     if (!n.gpu) nvn_fatal(c, "NVN call before nvnDeviceInitialize");
     return *n.gpu;
 }
+// Counts the time a guest thread spends blocked in an NVN call as "blocked" in the --profile report.
+struct GuestBlock {
+    Profiler* p; std::chrono::steady_clock::time_point t;
+    explicit GuestBlock(Gpu& g) : p(g.profiler()) { if (p) t = std::chrono::steady_clock::now(); }
+    ~GuestBlock() { if (p) p->guest_blocked(std::chrono::steady_clock::now() - t); }
+};
 
 TexDesc desc_of(const TextureBuilderData& b) {
     TexDesc d;
@@ -116,21 +122,23 @@ void register_device(FnTable& t) {
         auto cl = std::make_shared<CmdList>(); Cmd cmd; cmd.op = Op::CallCommands;
         for (int i = 0; i < n; i++) cmd.v.push_back(*gp<uint64_t>(c, c.x[2] + 8u * uint64_t(i)));
         cl->push_back(std::move(cmd));
-        g.post([&g, cl] { g.begin_submit(); g.run_list(cl); }); });
+        g.post([&g, cl] { g.submit(cl); }); });
     FN("QueueFlush") {});
-    FN("QueueFinish") { gpu_of(c).finish(); });
+    FN("QueueFinish") { GuestBlock gb(gpu_of(c)); gpu_of(c).finish(); });
     FN("QueueFenceSync") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] QueueFenceSync(sync 0x%llx)\n", (unsigned long long)c.x[1]);
         auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnQueueFenceSync"); s->reset();
         { std::lock_guard<std::mutex> lk(s->m); s->fences++; }
-        Gpu& g = gpu_of(c); g.post([&g, s] { g.finish_gl("fence"); s->signal(); }); });
+        Gpu& g = gpu_of(c); g.post([&g, s] { g.fence(s); }); });
     FN("QueueWaitSync") {
         auto s = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnQueueWaitSync"); Gpu& g = gpu_of(c);
-        g.post([s] { std::unique_lock<std::mutex> lk(s->m); s->cv.wait_for(lk, std::chrono::seconds(30), [&] { return s->signaled; }); });
+        g.post([&g, s] { g.wait_sync(s); });
         c.x[0] = 1; });
     FN("QueuePresentTexture") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] QueuePresentTexture(%d)\n", int(c.x[2]));
         auto w = obj_at<WindowObj>(c, c.x[1], T_Window, "nvnQueuePresentTexture"); int idx = I(c, 2);
         if (idx < 0 || size_t(idx) >= w->tex.size()) nvn_fatal(c, "nvnQueuePresentTexture: texture index %d out of range", idx);
         Gpu& g = gpu_of(c); int interval = w->present_interval;
+        if (Profiler* pr = g.profiler()) pr->guest_present(interval);
+        if (int o = nvn_of(c).cfg.present_interval) interval = o;
         g.post([&g, w, idx, interval] { g.present(w, idx, interval); }); });
     FN("QueueGetError") { c.x[0] = NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR; });
     FN("QueueGetTotalCommandMemoryUsed") { c.x[0] = 0; });
@@ -145,6 +153,7 @@ void register_device(FnTable& t) {
         for (int i = 0; i < b->num_textures; i++) w->tex.push_back(obj_at<TextureObj>(c, b->textures[i], T_Texture, "nvnWindowInitialize"));
         if (w->tex.empty()) nvn_fatal(c, "nvnWindowInitialize: the builder has no textures");
         w->num_active = b->num_active > 0 ? b->num_active : int(w->tex.size()); w->present_interval = b->present_interval;
+        if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] WindowInitialize: %zu textures, %d active, present interval %d\n", w->tex.size(), w->num_active, w->present_interval);
         make_obj(c, c.x[0], T_Window, w);
         *gp<uint64_t>(c, c.x[0] + 8) = b->native;
         c.x[0] = 1; });
@@ -153,14 +162,18 @@ void register_device(FnTable& t) {
     FN("WindowAcquireTexture") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] WindowAcquireTexture(sync 0x%llx)\n", (unsigned long long)c.x[1]);
         auto w = obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowAcquireTexture");
         std::unique_lock<std::mutex> lk(w->m);
-        if (!w->cv.wait_for(lk, std::chrono::seconds(30), [&] { return w->in_flight < w->num_active; })) nvn_fatal(c, "nvnWindowAcquireTexture: no window texture was ever presented back (30 s)");
+        auto t_wait = std::chrono::steady_clock::now();
+        bool got = w->cv.wait_for(lk, std::chrono::seconds(30), [&] { return w->in_flight < w->num_active; });
+        if (Profiler* pr = gpu_of(c).profiler()) pr->guest_acquire_blocked(std::chrono::steady_clock::now() - t_wait);
+        if (!got) nvn_fatal(c, "nvnWindowAcquireTexture: no window texture was ever presented back (30 s)");
         int idx = w->next_acquire; w->next_acquire = (w->next_acquire + 1) % w->num_active; w->in_flight++;
         lk.unlock();
         if (c.x[1]) { auto sy = obj_at<SyncObj>(c, c.x[1], T_Sync, "nvnWindowAcquireTexture"); { std::lock_guard<std::mutex> l2(sy->m); sy->fences++; } sy->signal(); }
         *gp<int32_t>(c, c.x[2]) = idx; c.x[0] = NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS; });
     FN("WindowGetNativeWindow") { c.x[0] = *gp<uint64_t>(c, c.x[0] + 8); });
     FN("WindowGetPresentInterval") { c.x[0] = uint64_t(obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowGetPresentInterval")->present_interval); });
-    FN("WindowSetPresentInterval") { obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowSetPresentInterval")->present_interval = I(c, 1); });
+    FN("WindowSetPresentInterval") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] WindowSetPresentInterval(%d)\n", I(c, 1));
+        obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowSetPresentInterval")->present_interval = I(c, 1); });
     FN("WindowSetNumActiveTextures") {
         auto w = obj_at<WindowObj>(c, c.x[0], T_Window, "nvnWindowSetNumActiveTextures"); int n = I(c, 1);
         if (n < 1 || size_t(n) > w->tex.size()) nvn_fatal(c, "nvnWindowSetNumActiveTextures(%d) with %zu textures", n, w->tex.size());
@@ -227,6 +240,7 @@ void register_resources(FnTable& t) {
     FN("SyncSetDebugLabel") {});
     FN("SyncWait") { if (nvn_of(c).cfg.log) std::fprintf(stderr, "[nvn] SyncWait(0x%llx, %lld)\n", (unsigned long long)c.x[0], (long long)c.x[1]);
         auto s = obj_at<SyncObj>(c, c.x[0], T_Sync, "nvnSyncWait"); uint64_t ns = c.x[1];
+        GuestBlock gb(gpu_of(c));
         std::unique_lock<std::mutex> lk(s->m);
         if (s->signaled) { c.x[0] = NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; return; }
         bool ok;
