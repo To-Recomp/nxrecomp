@@ -51,7 +51,18 @@ Windows before/after at `--present-interval 1` (same exe; before = `NXRT_NVN_SYN
 | classroom | 44.1 (22.7) | 59.9 (16.7) |
 | field | 47.6 (21.0) | 59.9 (16.7) |
 
-At the game's native 30 fps both are 30 (the game paces itself); the gain shows only in the high-refresh mode.
+At the game's native 30 fps both are 30 (the game paces itself); the gain shows only in the high-refresh mode. Windows at native 30 fps, final build:
+
+| scene | fps | exec per frame | GL fence wait |
+|---|---|---|---|
+| movie | 29.8 | 3.0 ms | 1.5 |
+| classroom | 29.9 | 5.7 | 1.1 |
+| village | 30.0 | 5.1 | 1.2 |
+| battle | 29.1 | 9.0 (state preparation 8.1) | 1.3 |
+
+Battle is the heaviest scene on Windows (about 1200 draws per frame): 10.3 ms of work per frame leaves little more than 6 ms before 60 fps, and the 29.1 fps
+shows a few frames above 34 ms. 60 fps in battle on Windows is therefore **not established**; the limiting phase is state preparation on the GPU thread
+(per-draw GL state, bindings and vertex setup), not the GPU.
 
 Not measured: battle at 60 fps, windowed presentation (`--readback` only measures the read-back; the Windows host has no logged-in desktop), the title
 screen alone. Reproduce the old behaviour with `NXRT_NVN_SYNC_FENCES=1 NXRT_NVN_NO_STATE_CACHE=1 NXRT_DEFAULT_TIMER=1`.
