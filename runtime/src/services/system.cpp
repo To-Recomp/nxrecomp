@@ -161,8 +161,10 @@ struct TimeState {
         publish(0x38, 4, sc, sizeof sc);
         publish(0x80, 4, sc, sizeof sc);
         uint8_t on = 0; shm->write(0xC8, &on, 1);
-        // continuous adjustment: {u64 clock offset ns, i64 multiplier, u32 divisor log2, pad, SystemClockContext}
-        uint8_t adj[0x30] = {}; int64_t mult = 1; std::memcpy(adj + 8, &mult, 8); std::memcpy(adj + 0x18 + 16, id, 16);
+        // continuous adjustment: {s64 base ns, s64 multiplier, s64 shift, s64 from ns, s64 to ns, u128 clock source id}.
+        // The SDK reads the clock as tick ns + a ramp from `from` to `to` (+ context offset): a flat ramp at the steady
+        // base. A wrong record size or source id makes it return an error and a zero time (1970 dates in the game).
+        uint8_t adj[0x38] = {}; std::memcpy(adj + 0x18, &steady_base_ns, 8); std::memcpy(adj + 0x20, &steady_base_ns, 8); std::memcpy(adj + 0x28, id, 16);
         publish(0xD0, 4, adj, sizeof adj);
     }
     void publish(uint64_t off, uint64_t pad, const uint8_t* rec, size_t n) {
