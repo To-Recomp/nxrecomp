@@ -48,12 +48,13 @@ private:
     void trace_begin();
     void trace_end(const char* what, uint32_t mode, int count);
     uint32_t trace_query_ = 0;
-    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1, min_draws = 0; bool no_a2c = false, stats = false, no_cull = false, no_depth = false, flip_front = false, no_cache = false, sync_fences = false; FILE* trace = nullptr; std::string dump_rt; } dbg_;
+    struct Dbg { int after = -1, frame = -1, skip = -1, only = -1, min_draws = 0; bool no_a2c = false, stats = false, no_cull = false, no_depth = false, flip_front = false, no_cache = false, sync_fences = false; FILE* trace = nullptr; std::string dump_rt, trigger; } dbg_;
     std::chrono::steady_clock::time_point stats_t_ = std::chrono::steady_clock::now(); uint64_t stats_frames_ = 0; static inline std::atomic<uint64_t> retired_total_{0};
-    uint64_t draw_frame_ = ~0ull; uint32_t draw_idx_ = 0; int cur_draw_idx_ = 0; bool cur_draw_active_ = false, tracing_ = false;
+    uint64_t draw_frame_ = ~0ull; uint32_t draw_idx_ = 0; int cur_draw_idx_ = 0, trace_vertex_ = 0; bool trace_armed_ = false; bool cur_draw_active_ = false, tracing_ = false;
     std::string draw_tex_;
     std::set<uint64_t> dumped_tex_;                // NXRT_NVN_DUMP_RT: textures already written for the traced frame
     std::chrono::steady_clock::time_point t_start_;
+    void poll_trace_trigger();                       // NXRT_NVN_TRACE_FILE: a file appearing starts the trace like TRACE_AFTER reached
     bool draw_gate();
     uint32_t bind_logs_ = 0;
     void apply_and_prepare_draw(bool indexed);
