@@ -32,6 +32,10 @@ target_include_directories(a64_test PRIVATE src)
 target_link_libraries(a64_test nxfront)
 nx_strict_fp(a64_test)
 add_test(NAME a64_test COMMAND a64_test)
+add_executable(analysis_test tests/analysis_test.cpp)
+target_include_directories(analysis_test PRIVATE src)
+target_link_libraries(analysis_test nxfront)
+add_test(NAME analysis_test COMMAND analysis_test)
 
 # C++ landing pads: eh_gen writes the generated C++ of a hand-built module with the real code generator, eh_test runs it.
 add_executable(eh_gen tests/eh_gen.cpp)
