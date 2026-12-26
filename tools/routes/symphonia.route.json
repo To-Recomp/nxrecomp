@@ -1254,7 +1254,7 @@
   },
   {
    "do": "moves",
-   "name": "save",
+   "name": "save, then leave the menu (the last prompt only asks to overwrite the slot that was just written)",
    "moves": [
     {
      "at": 0,
@@ -1280,9 +1280,19 @@
      "at": 650,
      "button": "A",
      "hold": 8
+    },
+    {
+     "at": 720,
+     "button": "B",
+     "hold": 8
+    },
+    {
+     "at": 860,
+     "button": "B",
+     "hold": 8
     }
    ],
-   "span": 700,
+   "span": 1100,
    "shot": "saved"
   }
  ]

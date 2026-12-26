@@ -6,7 +6,7 @@ below. What differs is the dump (`romfs`), `--language`, and the legal texts the
 | Region | Title (`main.npdm`) | Version | Status |
 |---|---|---|---|
 | Japan | Tales of Symphonia Remastered `01002B8014440000` | 1.3.1 | new game, first battle won, save, load: Linux and Windows |
-| USA / Europe (one package, several text languages) | Tales of Symphonia Remastered `0100A410169A4000` | 1.3.1 | new game, first battle won, save, load: Linux and Windows; `fr` and `de` boot to the user agreement |
+| USA / Europe (one package, several text languages) | Tales of Symphonia Remastered `0100A410169A4000` | 1.3.1 | new game, first battle won, save, load: Linux and Windows; `fr` played through the first battle and save; `de` boots to the user agreement |
 | Asia | - | - | blocked: it needs a base-game dump of that region; none was available |
 
 The `exefs/main` of the Japanese and the USA/Europe 1.3.1 dumps are the same file: one `nx-gen` output (and one Linux binary, one Windows pack) runs both; only the `romfs`
@@ -27,7 +27,7 @@ another length than the config says):
 |---|---|---|---|
 | Japan | `ja` | 30 pages | 16 pages |
 | USA / Europe | `en-US` | 25 pages | 11 pages |
-| USA / Europe | `fr` | 28 pages | not counted |
+| USA / Europe | `fr` | 28 pages | 14 pages |
 | USA / Europe | `de` | 30 pages | not counted |
 
 Saves are the title's own files under `--save`. A save made by one dump loads in that dump's program (the Japanese and the USA/Europe saves were not exchanged).
@@ -35,11 +35,12 @@ Saves are the title's own files under `--save`. A save made by one dump loads in
 ## Routes
 
 `tools/routes/nx_route.py` drives the title from the pictures it presents (closed loop, so a faster or slower machine needs no re-timing) and writes `replay.args`, the inputs of
-that run as `--press`/`--stick` arguments for a host that cannot be driven live (Windows over SSH):
+that run as `--press`/`--stick` arguments. A Windows host is driven closed-loop too: `nx_remote.py` stands in for `nx-game` (`--game tools/routes/nx_remote.py --margin 150`, `NXR_DEST`/`NXR_SAVE` name the folder and save on the host), runs `nx-game.exe` over SSH and syncs the control file and the screenshots. A frame-exact `replay.args` is not used on Windows: the title frame varies from run to run.
 
 | Dump | New game to the first save | Load in a fresh process |
 |---|---|---|
 | Japan | `tools/routes/symphonia-jpn.json` | `tools/routes/symphonia-jpn-load.json` |
+| USA / Europe, French | `tools/routes/symphonia-usa-fr.json` (its settings-prompt signature is a black frame: the prompt hash was not learned) | - |
 | USA / Europe | `tools/routes/symphonia-usa.json` | `tools/routes/symphonia-usa-load.json` |
 
 The new-game route accepts both legal texts, starts a new game (opening movie, classroom, village), wins the first battle and saves at the Memory Circle. With a save present the title
@@ -48,5 +49,5 @@ screen is skipped by the game: the load route waits for the main menu and loads 
 ## Not covered
 
 * Asia (see above). The translator reads any 1.3.1 `exefs`; the missing input is a dump, not a known incompatibility.
-* French and German were taken as far as the first page of the user agreement; no route plays them.
+* German was taken as far as the first page of the user agreement only; French has a new-game route but no load run.
 * The in-game voice-language setting (the dumps carry `VOICE_JP`) is a game option; no route changes it.
