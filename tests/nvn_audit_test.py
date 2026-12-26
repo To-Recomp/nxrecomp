@@ -1,55 +1,47 @@
 #!/usr/bin/env python3
-"""tools/nvn_audit.py on synthetic NXRT_OBJ_AUDIT logs: two builders of one frame that are alive at the same time bound the lower one's size; a layout that
-fits is accepted; builders that are never alive together (one stack slot reused), builders of different frames and a Data struct larger than the gap are judged
-by the right rule.
+"""tools/nvn_audit.py on synthetic NXRT_OBJ_AUDIT logs: an object whose next neighbour in the same frame is closer than what the host writes into it is reported; a layout that
+fits, objects of another frame (or of another function using the same stack bytes) and slots at the same offset are not compared.
 
   nvn_audit_test.py <repo>/tools/nvn_audit.py"""
 import subprocess, sys, tempfile, os
 
 tool = sys.argv[1]
-HDR = """constexpr uint32_t kSizeSamplerBuilder = 0x40, kSizeBufferBuilder = 0x40, kSizeTextureBuilder = 0x80;
-struct TextureBuilderData { uint64_t device; uint32_t flags, target; int32_t w[3]; uint8_t pad[12]; uint64_t pool; };   // 8+8+12+12+8 = 48 -> 0x30
+HDR = """constexpr uint32_t kSizeSamplerBuilder = 0x40;
+struct SamplerBuilderData { uint64_t device; float lod[5]; uint32_t border[4]; uint8_t f[8]; };   // 8 + 20 + 16 + 8 = 52 -> 0x38
+struct BlendStateData { uint8_t a[8]; };
 """
-FP = 0x4100100940
-seq = 0
+FP, RET = 0x4100100940, 0x81d9014
 
 
-def ev(fn, x0, x1=0, fp=FP):
-    global seq
-    seq += 1
-    return "%d %s x0=%x x1=%x x29=%x sp=%x\n" % (seq, fn, x0, x1, fp, fp - 0x200)
+def ev(fn, x0, fp=FP, ret=RET):
+    return "%s x0=%x x29=%x ret=%x\n" % (fn, x0, fp, ret)
 
 
 def run(lines):
-    global seq
-    seq = 0
     with tempfile.TemporaryDirectory() as d:
         h, l = os.path.join(d, "h.hpp"), os.path.join(d, "log")
         open(h, "w").write(HDR)
-        open(l, "w").write("".join(lines()))
+        open(l, "w").write("".join(lines))
         r = subprocess.run([sys.executable, tool, l, h], capture_output=True, text=True)
         return r.returncode, r.stdout
 
 
-SB, BB, TB = FP - 0x200, FP - 0x200 + 0x30, FP - 0x200 + 0x100
+A = FP - 0x200
+rc, out = run([ev("nvnSamplerBuilderSetDefaults", A), ev("nvnBlendStateSetDefaults", A + 0x30)])
+assert rc == 1 and "SamplerBuilder" in out and "OVERRUN" in out, out          # the host writes 0x38 bytes, the next local starts 0x30 behind
 
+rc, out = run([ev("nvnSamplerBuilderSetDefaults", A), ev("nvnBlendStateSetDefaults", A + 0x38)])
+assert rc == 0 and "OVERRUN" not in out, out                                   # exactly fits
 
-def alive_together():       # sampler builder (0x40) with a buffer builder 0x30 above it, both used afterwards
-    return [ev("nvnSamplerBuilderSetDefaults", SB), ev("nvnBufferBuilderSetDefaults", BB), ev("nvnSamplerBuilderSetLodBias", SB), ev("nvnBufferBuilderSetSize", BB)]
+rc, out = run([ev("nvnSamplerBuilderSetDefaults", A), ev("nvnBlendStateSetDefaults", A + 0x30, fp=FP + 0x1000)])
+assert rc == 0, out                                                            # another frame
 
+rc, out = run([ev("nvnSamplerBuilderSetDefaults", A), ev("nvnBlendStateSetDefaults", A + 0x30, ret=0x80c39a4)])
+assert rc == 0, out                                                            # same stack bytes, another function
 
-rc, out = run(alive_together)
-assert rc == 1 and "SamplerBuilder" in out and "OVERRUN" in out, out
+rc, out = run([ev("nvnSamplerBuilderSetDefaults", A), ev("nvnSamplerBuilderSetDevice", A), ev("nvnSamplerBuilderSetDefaults", A + 0x40)])
+assert rc == 0, out                                                            # one slot seen twice is not a neighbour of itself
 
-rc, out = run(lambda: [ev("nvnSamplerBuilderSetDefaults", SB), ev("nvnSamplerBuilderSetLodBias", SB), ev("nvnBufferBuilderSetDefaults", BB), ev("nvnBufferBuilderSetSize", BB)])
-assert rc == 0, out                          # the slot is reused after the sampler builder was last used
-
-rc, out = run(lambda: [ev("nvnSamplerBuilderSetDefaults", SB), ev("nvnBufferBuilderSetDefaults", BB, fp=FP + 0x1000), ev("nvnSamplerBuilderSetLodBias", SB), ev("nvnBufferBuilderSetSize", BB, fp=FP + 0x1000)])
-assert rc == 0, out                          # another frame
-
-rc, out = run(lambda: [ev("nvnTextureBuilderSetDefaults", TB), ev("nvnSamplerBuilderSetDefaults", TB + 0x30), ev("nvnTextureBuilderSetSize2D", TB), ev("nvnTextureInitialize", 0x20ba000000, TB)])
-assert rc == 0, out                          # TextureBuilderData is 0x30 bytes: a neighbour 0x30 behind it is fine (the 0x80 kSize is not what we write)
-
-rc, out = run(lambda: [ev("nvnTextureBuilderSetDefaults", TB), ev("nvnSamplerBuilderSetDefaults", TB + 0x20), ev("nvnSamplerBuilderSetLodBias", TB + 0x20), ev("nvnTextureInitialize", 0x20ba000000, TB)])
-assert rc == 1 and "TextureBuilder" in out, out      # the texture builder is used (Initialize) while a neighbour 0x20 behind it is alive
+rc, out = run([ev("nvnBufferInitialize", A), ev("nvnBlendStateSetDefaults", A + 0x4)])
+assert rc == 1 and "Buffer" in out, out                                        # a host-state object keeps an 8-byte handle: 4 bytes of room are too few
 print("nvn_audit_test: ok")

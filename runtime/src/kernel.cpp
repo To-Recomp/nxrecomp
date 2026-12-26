@@ -209,24 +209,22 @@ void Process::watch_check(const char* what, const char* detail) {
         current_thread() ? current_thread()->name.c_str() : "?", current_thread() ? current_thread()->ctx.x[30] : 0, frames.load());
 }
 
-// Debug aid NXRT_OBJ_AUDIT=<file>: a line "<seq> <function> x0=<arg0> x1=<arg1> x29=<frame> sp=<sp>" for every host function that creates or configures a guest-resident
-// builder (names with "Builder", "SetDefaults", "Initialize") whose first argument lives in the caller's stack frame. tools/nvn_audit.py turns the order of the
-// calls into object lifetimes: two builders of one frame that are alive at the same time cannot overlap, so their distance bounds the size the guest reserved for
-// the lower one. A host layout larger than that bound overruns the neighbouring local (the sampler builder did).
+// Debug aid NXRT_OBJ_AUDIT=<file>: one line "<function> x0=<object> x29=<frame> ret=<return address of the frame's function>" per distinct tuple, for the host functions
+// that create or configure a guest-resident NVN object living in the caller's stack frame (SetDefaults, Initialize, Builder setters). Two locals of one frame at
+// different offsets are different variables, so the distance from an object to the next one of its frame bounds the size the guest reserved for it
+// (tools/nvn_audit.py). A host layout larger than that bound overruns the neighbouring local (the sampler builder did).
 void Process::audit_object(Ctx& c, const char* name) {
-    static FILE* out = [] {
-        const char* f = std::getenv("NXRT_OBJ_AUDIT");
-        FILE* o = f ? std::fopen(f, "w") : nullptr;
-        if (o) { static char buf[1 << 16]; std::setvbuf(o, buf, _IOFBF, sizeof buf); std::atexit([] { std::fflush(nullptr); }); }
-        return o;
-    }();
+    static FILE* out = [] { const char* f = std::getenv("NXRT_OBJ_AUDIT"); return f ? std::fopen(f, "w") : nullptr; }();
     if (!out || !(std::strstr(name, "Builder") || std::strstr(name, "SetDefaults") || std::strstr(name, "Initialize"))) return;
     const uint64_t a = c.x[0], fp = c.x[29];
     if (!(c.sp <= a && a < c.sp + 0x10000) && !(a <= fp && fp - a < 0x10000)) return;
-    static std::mutex m; static uint64_t seq = 0;
+    uint64_t ret = 0;
+    if (fp >= 0x1000 && mem.is_mapped(fp + 8, 8)) std::memcpy(&ret, mem.host(fp + 8), 8);
+    static std::mutex m; static std::set<std::tuple<std::string, uint64_t, uint64_t, uint64_t>> seen;
     std::lock_guard<std::mutex> lk(m);
-    std::fprintf(out, "%" PRIu64 " %s x0=%" PRIx64 " x1=%" PRIx64 " x29=%" PRIx64 " sp=%" PRIx64 "\n", ++seq, name, a, c.x[1], fp, c.sp);
-    if ((seq & 0x3fff) == 0) std::fflush(out);
+    if (!seen.emplace(name, a, fp, ret).second) return;
+    std::fprintf(out, "%s x0=%" PRIx64 " x29=%" PRIx64 " ret=%" PRIx64 "\n", name, a, fp, ret);
+    std::fflush(out);
 }
 
 uint64_t Process::register_host_function(GuestFn fn, const char* name) {

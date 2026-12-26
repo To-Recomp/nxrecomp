@@ -2,22 +2,14 @@
  "steps": [
   {
    "do": "until",
-   "name": "title",
-   "signature": "title",
+   "name": "main menu (a save exists: no title screen)",
+   "signature": "main_menu",
    "timeout": 20000,
-   "shot": "title"
-  },
-  {
-   "do": "press",
-   "name": "title: any button",
-   "button": "A",
-   "hold": 8
+   "shot": "main-menu"
   },
   {
    "do": "wait",
-   "name": "main menu fades in",
-   "frames": 900,
-   "shot": "main-menu"
+   "frames": 120
   },
   {
    "do": "press",
@@ -52,5 +44,17 @@
    "frames": 900,
    "shot": "loaded"
   }
- ]
+ ],
+ "signatures": {
+  "main_menu": {
+   "box": [
+    0.2,
+    0.1,
+    0.55,
+    0.38
+   ],
+   "hash": "de1ba9255b716274",
+   "max_distance": 10
+  }
+ }
 }
