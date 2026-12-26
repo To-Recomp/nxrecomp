@@ -276,6 +276,7 @@ def load_config(path):
 
 def cmd_run(a, extra):
     cfg = load_config(a.config)
+    if a.margin: cfg["margin"] = a.margin
     os.makedirs(os.path.join(a.out, "shots"), exist_ok=True)
     open(os.path.join(a.out, "control.txt"), "w").close()
     log = open(os.path.join(a.out, "game.log"), "w")
@@ -303,6 +304,7 @@ def main():
     r = sub.add_parser("run")
     for n in ("config", "game", "exefs", "romfs", "save", "out"): r.add_argument("--" + n, required=True)
     r.add_argument("--time-scale", type=float, default=4)
+    r.add_argument("--margin", type=int, help="frames between an observation and its input (default: the config's; a remote host needs more)")
     s = sub.add_parser("sig"); s.add_argument("image"); s.add_argument("box", nargs=4, type=float)
     rp = sub.add_parser("replay"); rp.add_argument("--out", required=True)
     argv = sys.argv[1:]; extra = []
