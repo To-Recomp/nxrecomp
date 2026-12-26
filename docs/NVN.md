@@ -156,6 +156,7 @@ is also run without a GPU on one synthetic shader per instruction family and tex
 | `NXRT_NVN_NO_CULL=1`, `NXRT_NVN_FLIP_FRONT=1`, `NXRT_NVN_NO_A2C=1` | disable face culling, invert the front face, ignore alpha-to-coverage |
 | `NXRT_NVN_TEXTURE_DUMP=<dir>` (`NXRT_NVN_TEXTURE_DUMP_WIDTH=<w>`) | write the block-linear bytes of every texture taken from guest memory (optionally of one width) as `tex<id>_<w>x<h>_fmt<hex>_lev<n>_bh<gobs>_pk<0/1>_<layout bytes>_<seq>.tiled`: de-swizzle them offline with another block height to check the layout |
 | `NXRT_NVN_SHADER_DUMP=<dir>` | write every translated shader as `<hash>.data` + `<hash>.ctl` (inputs of `nx-shader`); translation failures become warnings instead of aborting |
+| `NXRT_OBJ_AUDIT=<file>` (process-wide) / `NXRT_GUARD_FRAME=1` | `NXRT_OBJ_AUDIT` logs every distinct (function, object, caller frame) of the `*SetDefaults`/`*Initialize` calls; `tools/nvn_audit.py <file>` compares the spacing of the objects the title keeps in one frame (or the stride of its arrays) with the sizes of `guest_layout.hpp`. `NXRT_GUARD_FRAME=1` aborts naming the host function that wrote over the saved frame record of its caller |
 | `--log-nvn` | calls (sync, submit, present, window origin), texture creation, guest-storage texture uploads, per-list and per-draw counts |
 
 Resolved (classroom scene): the "two families need opposite windings" symptom was not winding. The viewport depth range defaulted to {0, 0}, so a game that

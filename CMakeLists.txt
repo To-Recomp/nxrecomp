@@ -57,6 +57,7 @@ if(Python3_FOUND)
   # The route driver against a fake game (skipped without Pillow/numpy, and on Windows where the fake game is a shell script).
   add_test(NAME route_driver_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/route_driver_test.py ${CMAKE_SOURCE_DIR}/tools/routes/nx_route.py)
   set_tests_properties(route_driver_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_test(NAME nvn_audit_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/nvn_audit_test.py ${CMAKE_SOURCE_DIR}/tools/nvn_audit.py)
 endif()
 
 # Differential test runner (tools/difftest.py): -DNXRT_DIFFTEST_GEN_DIR=<dir with t_*.cpp from nx-gen --test-words>

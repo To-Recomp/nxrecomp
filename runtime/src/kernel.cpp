@@ -7,6 +7,10 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
+#include <set>
+#include <string>
+#include <tuple>
 
 namespace nxrt {
 
@@ -205,6 +209,26 @@ void Process::watch_check(const char* what, const char* detail) {
         current_thread() ? current_thread()->name.c_str() : "?", current_thread() ? current_thread()->ctx.x[30] : 0, frames.load());
 }
 
+// Debug aid NXRT_OBJ_AUDIT=<file>: a line "<seq> <function> x0=<arg0> x1=<arg1> x29=<frame> sp=<sp>" for every host function that creates or configures a guest-resident
+// builder (names with "Builder", "SetDefaults", "Initialize") whose first argument lives in the caller's stack frame. tools/nvn_audit.py turns the order of the
+// calls into object lifetimes: two builders of one frame that are alive at the same time cannot overlap, so their distance bounds the size the guest reserved for
+// the lower one. A host layout larger than that bound overruns the neighbouring local (the sampler builder did).
+void Process::audit_object(Ctx& c, const char* name) {
+    static FILE* out = [] {
+        const char* f = std::getenv("NXRT_OBJ_AUDIT");
+        FILE* o = f ? std::fopen(f, "w") : nullptr;
+        if (o) { static char buf[1 << 16]; std::setvbuf(o, buf, _IOFBF, sizeof buf); std::atexit([] { std::fflush(nullptr); }); }
+        return o;
+    }();
+    if (!out || !(std::strstr(name, "Builder") || std::strstr(name, "SetDefaults") || std::strstr(name, "Initialize"))) return;
+    const uint64_t a = c.x[0], fp = c.x[29];
+    if (!(c.sp <= a && a < c.sp + 0x10000) && !(a <= fp && fp - a < 0x10000)) return;
+    static std::mutex m; static uint64_t seq = 0;
+    std::lock_guard<std::mutex> lk(m);
+    std::fprintf(out, "%" PRIu64 " %s x0=%" PRIx64 " x1=%" PRIx64 " x29=%" PRIx64 " sp=%" PRIx64 "\n", ++seq, name, a, c.x[1], fp, c.sp);
+    if ((seq & 0x3fff) == 0) std::fflush(out);
+}
+
 uint64_t Process::register_host_function(GuestFn fn, const char* name) {
     uint32_t i = n_host_fns_.fetch_add(1);
     if (i >= layout::kHostFnMax) fatal("host function registry full while registering %s", name);
@@ -231,6 +255,7 @@ void Process::call(Ctx& c, uint64_t target) {
         GuestFn fn = host_fns_[idx].load();
         if (fn && (target - layout::kHostFnBase) % layout::kHostFnStride == 0) {
             ThreadPark::Scope in_runtime(thread_of(c)->park);
+            audit_object(c, host_fn_names_[idx].c_str());
             static const bool guard = std::getenv("NXRT_GUARD_FRAME") != nullptr;
             if (!guard) { fn(c); watch_check("host function", host_fn_names_[idx].c_str()); return; }
             // Debug aid: a host function must never write into the frame record (saved x29/x30) of its caller: the callee-saved

@@ -386,6 +386,7 @@ public:
     std::string dump_threads();                         // one line per live thread: wait kind, last svc, lr
     // NXRT_WATCH=<hex guest address>: report the first time the u64 there looks like garbage (above 2^48), naming the host call / supervisor call / IPC command that just ended
     void watch_check(const char* what, const char* detail = "");
+    void audit_object(Ctx& c, const char* name);
     std::string profile_report(double seconds);         // --dump-threads: per thread time in supervisor calls and per IPC command since the last report
     void note_ipc(const char* service, const char* command, uint64_t ns);
 
