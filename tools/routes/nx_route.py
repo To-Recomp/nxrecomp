@@ -22,7 +22,7 @@ Config (JSON):
                 OUT/steps/NN-label.png) and "timeout" (frames; the route fails when a wait exceeds it)
     {"do": "wait", "frames": N}
     {"do": "settle", "frames": N}                        the screen did not change for N frames
-    {"do": "until", "signature": S, "changed_first": true}   the signature S is on screen (changed_first: after the picture changed once)
+    {"do": "until", "signature": S, "changed_first": true}   the signature S is on screen (changed_first: after the picture changed since the last input; it may have changed already)
     {"do": "press", "button": B, "hold": H}
     {"do": "stick", "x": X, "y": Y, "hold": H}
     {"do": "moves", "moves": [{"at": F, "button": B | "stick": [X, Y], "hold": H}, ...], "span": N}   inputs F frames after the step
@@ -79,6 +79,7 @@ class Route:
         self.log = open(os.path.join(out, "route.log"), "a", buffering=1)
         self.stepno = 0
         self.last_change = 0
+        self.last_input_at = 0
         self.last_name = None
 
     def say(self, msg):
@@ -137,6 +138,7 @@ class Route:
     # ---- input
     def emit(self, at, kind, args, hold):
         """Schedule an input for absolute frame `at`."""
+        self.last_input_at = max(self.last_input_at, at)
         if kind == "press":
             line = "press %s %d %d" % (args[0], hold, at)
             self.replay += ["--press", args[0], str(at), str(hold)]
@@ -185,9 +187,8 @@ class Route:
         self.wait_cond(lambda: self.settled(st["frames"]), st.get("timeout", 20000), "a settled screen")
 
     def do_until(self, st):
-        if st.get("changed_first"):      # the signature already on screen is the previous page: wait for the picture to leave it first
-            self.last_change = 0; start = self.frame
-            self.wait_cond(lambda: self.last_change > start, st.get("timeout", 40000), "the screen to change")
+        if st.get("changed_first"):      # the signature already on screen is the previous page: the picture must have changed since the last input took effect
+            self.wait_cond(lambda: self.last_change >= self.last_input_at, st.get("timeout", 40000), "the screen to change")
         self.wait_cond(lambda: self.sig_match(st["signature"]), st.get("timeout", 40000), "signature " + st["signature"])
 
     def do_press(self, st):

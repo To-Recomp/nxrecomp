@@ -82,6 +82,11 @@ assert replay.count("A") == 1
 frames = [int(replay[i + 2]) for i in rights]
 assert frames == sorted(frames) and len(set(frames)) == len(frames)
 
+# changed_first after an input whose effect is already on screen when the step starts (a fast machine): the change must still count
+early = dict(cfg, steps=[cfg["steps"][0], cfg["steps"][1], {"do": "until", "signature": "menu", "changed_first": True, "timeout": 400}])
+p, d = run(early)
+assert p.returncode == 0, p.stdout + p.stderr
+
 # the region config says one page more than the text has: the route must fail, not press on
 bad = dict(cfg, steps=[{"do": "pages", "button": "RIGHT", "hold": 3, "count": PAGES + 1}])
 p, d = run(bad)
