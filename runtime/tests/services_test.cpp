@@ -44,8 +44,59 @@ void put_cal(std::vector<uint8_t>& v, uint16_t y, uint8_t mo, uint8_t d, uint8_t
     append(v, c, 8);
 }
 
+// Calendar times follow the guest's time zone, daylight saving included.
+void test_time_zone() {
+    S s;
+    // central Europe in 2026: +1 h, +2 h from 29 March 01:00 UTC to 25 October 01:00 UTC
+    s.p->cfg.utc_offset = [](int64_t t) { return t >= 1774746000 && t < 1792890000 ? 7200 : 3600; };
+    Rpc mgr(s, s.make("time:u"));
+    Rpc zone(s, mgr.call(3).moved[0]);
+    uint64_t H = s.heap();
+    auto check = [&](int64_t utc, int month, int day, int hour, int32_t offset, int32_t dst, const char* name) {
+        auto r = zone.call(101, i64(utc));
+        CHECK_EQ(r.data[2], month); CHECK_EQ(r.data[3], day); CHECK_EQ(r.data[4], hour);
+        CHECK_EQ(std::string(reinterpret_cast<const char*>(&r.data[16])), std::string(name));
+        CHECK_EQ(Rpc::get<int32_t>(r, 24), dst); CHECK_EQ(Rpc::get<int32_t>(r, 28), offset);
+        std::vector<uint8_t> pl; put_cal(pl, 2026 + (utc >= 1798759800), uint8_t(month), uint8_t(day), uint8_t(hour), r.data[5], r.data[6]);
+        zone.call(202, pl, {}, {{H, 8}});
+        int64_t back; std::memcpy(&back, s.p->mem.host(H), 8); CHECK_EQ(back, utc);
+    };
+    check(1767225600, 1, 1, 1, 3600, 0, "+01");          // 2026-01-01 00:00 UTC
+    check(1774745999, 3, 29, 1, 3600, 0, "+01");         // the last second of winter time
+    check(1774746000, 3, 29, 3, 7200, 1, "+02");         // 02:00 to 02:59 does not exist
+    check(1782864000, 7, 1, 2, 7200, 1, "+02");          // 2026-07-01 00:00 UTC
+    check(1798759800, 1, 1, 0, 3600, 0, "+01");          // 2026-12-31 23:30 UTC is already 2027
+    s.p->cfg.utc_offset = [](int64_t) { return -12600; };
+    auto r = zone.call(101, i64(0));
+    CHECK_EQ(Rpc::get<uint16_t>(r, 0), 1969u); CHECK_EQ(r.data[4], 20); CHECK_EQ(r.data[5], 30);
+    CHECK_EQ(std::string(reinterpret_cast<const char*>(&r.data[16])), std::string("-0330"));
+#ifndef _WIN32
+    // no override: the host's zone
+    const char* old = std::getenv("TZ");
+    const std::string saved = old ? old : "";
+    setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1); tzset();
+    s.p->cfg.utc_offset = nullptr;
+    r = zone.call(101, i64(1782864000));
+    CHECK_EQ(r.data[4], 2); CHECK_EQ(Rpc::get<int32_t>(r, 28), 7200);
+    if (old) setenv("TZ", saved.c_str(), 1); else unsetenv("TZ");
+    tzset();
+#else
+    // no override: the host's zone, winter and summer, as the CRT sees it once MSYS2's TZ is out of the way
+    _putenv_s("TZ", ""); _tzset();
+    s.p->cfg.utc_offset = nullptr;
+    for (int64_t utc : {int64_t(1767268800), int64_t(1782907200)}) {          // noon UTC, 1 January and 1 July 2026
+        time_t tt = utc; tm lt{};
+        CHECK_EQ(localtime_s(&lt, &tt), 0);
+        r = zone.call(101, i64(utc));
+        CHECK_EQ(r.data[3], lt.tm_mday); CHECK_EQ(r.data[4], lt.tm_hour); CHECK_EQ(r.data[5], lt.tm_min);
+        CHECK_EQ(Rpc::get<int32_t>(r, 24), int32_t(lt.tm_isdst > 0));
+    }
+#endif
+}
+
 void test_time() {
     S s;
+    s.p->cfg.utc_offset = [](int64_t) { return 0; };
     Rpc tz(s, s.make("time:u")); 
     auto z = tz.call(3);
     CHECK_EQ(z.r, 0u);
@@ -501,6 +552,7 @@ void test_sm() {
 int main() {
     test_sm();
     test_time();
+    test_time_zone();
     test_set_and_apm();
     test_applet();
     test_lm();

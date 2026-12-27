@@ -4,6 +4,13 @@
 #include <cinttypes>
 #include <ctime>
 #include <random>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef GetCurrentTime         // winbase.h macro, also the name of clock IPC commands
+#endif
 
 namespace nxrt {
 
@@ -136,6 +143,26 @@ int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
     unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + int64_t(doe) - 719468;
 }
+// Seconds east of UTC in the host's time zone at `t`; 0 when the host cannot convert it. Windows asks Win32 and not the CRT:
+// the CRT misreads an IANA `TZ` such as the "Europe/Paris" that MSYS2 shells export.
+int32_t host_utc_offset(int64_t t) {
+#ifdef _WIN32
+    const int64_t epoch = 11644473600ll, hz = 10000000ll;          // FILETIME: 100 ns since 1601
+    if (t < -epoch) return 0;
+    uint64_t u = uint64_t(t + epoch) * uint64_t(hz);
+    FILETIME uf{DWORD(u), DWORD(u >> 32)}, lf{};
+    SYSTEMTIME us{}, ls{};
+    if (!FileTimeToSystemTime(&uf, &us) || !SystemTimeToTzSpecificLocalTime(nullptr, &us, &ls) || !SystemTimeToFileTime(&ls, &lf)) return 0;
+    uint64_t l = uint64_t(lf.dwHighDateTime) << 32 | lf.dwLowDateTime;
+    return int32_t((int64_t(l) - int64_t(u)) / hz);
+#else
+    time_t tt = time_t(t);
+    tm local{};
+    return localtime_r(&tt, &local) ? int32_t(local.tm_gmtoff) : 0;
+#endif
+}
+int32_t utc_offset(const Process& p, int64_t t) { return p.cfg.utc_offset ? p.cfg.utc_offset(t) : host_utc_offset(t); }
+
 // Wall-clock seconds as the guest sees them: the host clock at the first query, then advancing with the (possibly --time-scale'd) guest clock.
 int64_t posix_now(const Process& p) {
     static const int64_t base = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() - int64_t(p.ns_since_start() / 1000000000ull);
@@ -213,15 +240,18 @@ public:
         cmd(201, "ToPosixTime", &ITimeZoneService::ToPosixTime);
         cmd(202, "ToPosixTimeWithMyRule", &ITimeZoneService::ToPosixTime);
     }
-    // The run-time always runs in UTC; the rule blob is opaque to the guest, the conversions live here.
+    // The clocks are UTC; calendar times are in the host's time zone. The rule blob is opaque to the guest, the conversions live
+    // here, so the location name is only a placeholder.
     Result GetName(IpcCall& c) { char n[0x24] = "UTC"; c.push_bytes(n, sizeof n); return 0; }
     Result LoadRule(IpcCall& c) { BufRef o = c.out_buf(0); if (o) std::memset(o.p, 0, o.size); return 0; }
     Result ToCalendarTime(IpcCall& c) { return conv(c); }
     Result ToCalendarTimeWithMyRule(IpcCall& c) { return conv(c); }
     Result conv(IpcCall& c) {
         int64_t t = c.pop<int64_t>();
-        int64_t days = t >= 0 ? t / 86400 : -((-t + 86399) / 86400);
-        int64_t sod = t - days * 86400;
+        const int32_t offset = utc_offset(proc, t);
+        const int64_t local = t + offset;
+        int64_t days = local >= 0 ? local / 86400 : -((-local + 86399) / 86400);
+        int64_t sod = local - days * 86400;
         Civil cv = civil_from_days(days);
         uint16_t year = uint16_t(cv.y);
         uint8_t cal[8] = {uint8_t(year & 0xFF), uint8_t(year >> 8), uint8_t(cv.m), uint8_t(cv.d), uint8_t(sod / 3600), uint8_t(sod / 60 % 60), uint8_t(sod % 60), 0};
@@ -229,14 +259,25 @@ public:
         uint32_t yday = uint32_t(days - days_from_civil(cv.y, 1, 1));
         uint8_t add[0x18] = {};
         std::memcpy(add, &wday, 4); std::memcpy(add + 4, &yday, 4);
-        std::memcpy(add + 8, "UTC", 4);
+        // daylight saving: ahead of the smaller of the January and July offsets of that year
+        const int64_t jan = days_from_civil(cv.y, 1, 1) * 86400, jul = days_from_civil(cv.y, 7, 1) * 86400;
+        const int32_t dst = offset > std::min(utc_offset(proc, jan), utc_offset(proc, jul));
+        char name[8] = "UTC";                                        // abbreviation: "UTC", "+01", "-0330"
+        if (offset) {
+            const int m = std::abs(offset) / 60;
+            if (m % 60) std::snprintf(name, sizeof name, "%c%02d%02d", offset < 0 ? '-' : '+', m / 60 % 100, m % 60);
+            else std::snprintf(name, sizeof name, "%c%02d", offset < 0 ? '-' : '+', m / 60 % 100);
+        }
+        std::memcpy(add + 8, name, 8); std::memcpy(add + 16, &dst, 4); std::memcpy(add + 20, &offset, 4);
         c.push_bytes(cal, 8); c.push_bytes(add, 0x18);
         return 0;
     }
     Result ToPosixTime(IpcCall& c) {      // in: CalendarTime (8), out: count + times
         uint8_t cal[8]; for (auto& b : cal) b = c.pop<uint8_t>();
         int64_t y = cal[0] | (cal[1] << 8);
-        int64_t t = days_from_civil(y, cal[2], cal[3]) * 86400 + cal[4] * 3600 + cal[5] * 60 + cal[6];
+        const int64_t local = days_from_civil(y, cal[2], cal[3]) * 86400 + cal[4] * 3600 + cal[5] * 60 + cal[6];
+        // the offset at the answer, not at `local`; a time skipped or repeated by daylight saving gets one answer
+        const int64_t t = local - utc_offset(proc, local - utc_offset(proc, local));
         BufRef o = c.out_buf(0);
         if (o && o.size >= 8) std::memcpy(o.p, &t, 8);
         c.push<int32_t>(1);
