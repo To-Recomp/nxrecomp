@@ -21,6 +21,8 @@ if(NXRT_WITH_SDL)
     set(NXRT_SDL_TARGET SDL2::SDL2-static)
   elseif(TARGET SDL2-static)
     set(NXRT_SDL_TARGET SDL2-static)
+  else()
+    message(WARNING "SDL2 not found: the program will have no window, sound or controller. Install the SDL2 development package or configure with -DNXRT_FETCH_SDL=ON.")
   endif()
 endif()
 add_library(nxrt_runtime STATIC
