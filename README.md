@@ -74,7 +74,7 @@ Services (`sm:` is the only named port; `sm:GetService` aborts naming any other 
 | `nvdrv`, `nvdrv:a` | Open/Close/Ioctl/Ioctl2/Ioctl3/QueryEvent/Initialize/SetClientPID/FinishInitialize; devices `/dev/nvmap` (create, alloc, free, param, from-id, get-id), `/dev/nvhost-ctrl-gpu` (characteristics, tpc masks, zcull, vsms, slot mask, gpu time, events), `/dev/nvhost-as-gpu` (GPU VA allocator: alloc/free space, map/unmap buffer, VA regions), `/dev/nvhost-gpu` (channel setup: nvmap fd, gpfifo alloc with syncpoint fence, object context, priority; SUBMIT_GPFIFO aborts), `/dev/nvhost-ctrl` (syncpoints and fence events: every fence counts as reached, the NVN layer finishes each submission before it returns), `/dev/nvhost-nvdec` and `-vic` (host1x command streams are executed: NVDEC decodes VP9 with libvpx, VIC converts the pictures into the game's surface; see `docs/VIDEO.md`), `-nvjpg`, `-msenc` (channel setup, command buffer mapping, submissions accepted as complete without work). State is in `nxrt::NvState` (`nvdrv.hpp`). Other nodes/ioctls abort naming device and code |
 | `audout:u` | IAudioOut with queued PCM16 buffers played through SDL (or consumed in real time without a device) |
 | `audren:u` | registered, aborts on its first command (the CRI Atom library may use it: the abort names the command) |
-| `time:u`, `time:s` | standard user/network/local clocks, steady clock, time zone service (always UTC) |
+| `time:u`, `time:s` | standard user/network/local clocks (UTC), steady clock, time zone service (calendar times in the host's time zone) |
 | `mm:u` | multimedia clock requests: granted at once |
 | `pctl`, `acc:u0`, `csrng`, `aoc:u` | minimal single-user answers, random bytes, no add-on content |
 

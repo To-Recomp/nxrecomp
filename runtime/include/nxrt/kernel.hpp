@@ -259,6 +259,7 @@ struct ProcessConfig {
     std::vector<uint64_t> peek;    // guest addresses whose u64 value is printed with every thread dump (debugging)
     std::vector<ScriptedInput> scripted_input;   // --press / --stick
     std::string control_file;      // --control: pad commands appended to this file while the game runs (see runner.cpp)
+    std::function<int32_t(int64_t)> utc_offset;    // seconds east of UTC at a POSIX time, for the guest's time zone; empty: the host's zone
     int verify_romfs_reads = 0;    // >0: compare that many romfs reads against the host files (fatal on mismatch)
     int dump_seconds = 0;          // >0: print every thread's wait state every this many seconds
     int watchdog_seconds = 0;      // >0: dump every thread's state when no SVC happened for this long
