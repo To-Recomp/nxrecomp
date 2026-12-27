@@ -2,6 +2,7 @@
 #if !defined(_WIN32)
 #include <cerrno>
 #include <csignal>
+#include <pthread.h>
 #endif
 
 namespace nxrt {
@@ -25,11 +26,20 @@ void install_park_handler(ThreadPark* (*)()) {}
 ThreadPark::ThreadPark() { sem_init(&sem_, 0, 0); }
 ThreadPark::~ThreadPark() { sem_destroy(&sem_); }
 
-// Only async-signal-safe calls: atomics and sem_wait.
+// Only async-signal-safe calls: atomics, pthread_sigmask and sem_wait.
 void ThreadPark::park() {
-    parked.store(true);
-    while (requested.load()) sem_wait(&sem_);   // EINTR: the loop re-tests the request
-    parked.store(false);
+    // The pause signal stays blocked: a handler run between the test of `requested` and sem_wait would park on top of this call, take the
+    // only post of release(), and leave this call asleep for ever.
+    sigset_t pause, old;
+    sigemptyset(&pause);
+    sigaddset(&pause, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &pause, &old);
+    do {
+        parked.store(true);
+        while (requested.load()) sem_wait(&sem_);   // EINTR: the loop re-tests the request
+        parked.store(false);
+    } while (requested.load());   // paused again before `parked` was cleared: that pauser believes the thread is parked
+    pthread_sigmask(SIG_SETMASK, &old, nullptr);
 }
 void ThreadPark::release() {
     requested.store(false);
