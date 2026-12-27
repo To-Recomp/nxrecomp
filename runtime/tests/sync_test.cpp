@@ -1,7 +1,12 @@
 // Address arbiter, process-wide key, WaitForAddress, events and thread lifetime with real host threads.
 // Every scenario waits for the exact kernel state it needs before acting, so outcomes are deterministic.
 #include "fixture.hpp"
+#include "nxrt/park.hpp"
 #include <atomic>
+#if !defined(_WIN32)
+#include <csignal>
+#include <pthread.h>
+#endif
 
 using namespace nxt;
 
@@ -295,7 +300,40 @@ void test_time_scale() {
 }
 } // namespace
 
+#if !defined(_WIN32)
+thread_local ThreadPark* t_park = nullptr;
+
+// Pause and resume (svcSetThreadActivity) a thread that keeps entering and leaving the run-time: every resume must let it go on. The pause
+// signal can interrupt the thread's own park(), which once left it asleep for ever (Tales of Eternia: a black screen at boot).
+void test_park_resume() {
+    ThreadPark park;
+    std::atomic<uint64_t> progress{0};
+    std::atomic<bool> stop{false};
+    install_park_handler([] { return t_park; });
+    std::thread worker([&] {
+        t_park = &park;
+        while (!stop.load()) { { ThreadPark::Scope in_runtime(park); } progress++; }
+    });
+    bool stuck = false;
+    for (int round = 0; round < 100000 && !stuck; round++) {
+        park.requested.store(true);
+        while (!park.parked.load() && park.depth.load() == 0) pthread_kill(worker.native_handle(), SIGUSR2);
+        park.release();
+        const uint64_t before = progress.load();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (progress.load() == before && !stuck) { stuck = std::chrono::steady_clock::now() > deadline; std::this_thread::yield(); }
+    }
+    CHECK(!stuck);
+    stop = true;
+    park.release();   // a stuck worker gets one more wake-up so that the test can end
+    worker.join();
+}
+#endif
+
 int main() {
+#if !defined(_WIN32)
+    test_park_resume();
+#endif
     test_mutex_priority_handoff();
     test_bad_args();
     test_condvar_signal_acquires_free_mutex();
